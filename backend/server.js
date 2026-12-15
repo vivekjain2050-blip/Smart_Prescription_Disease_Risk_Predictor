@@ -62,6 +62,7 @@ app.get("/api/health", (req, res) => {
 app.use("/api/auth", require("./routes/authRoutes"));
 app.use("/api/patients", require("./routes/patientRoutes"));
 app.use("/api/dashboard", require("./routes/dashboardRoutes"));
+app.use("/api/risk-assessments", require("./routes/riskAssessmentRoutes"));
 
 // 404 Handler (Generic message without reflecting req.originalUrl or query parameters)
 app.use((req, res, next) => {

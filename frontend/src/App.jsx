@@ -6,6 +6,8 @@ import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import FamilyManagement from './pages/FamilyManagement';
 import Profile from './pages/Profile';
+import RiskAssessment from './pages/RiskAssessment';
+import HealthRoadmap from './pages/HealthRoadmap';
 import Login from './pages/Login';
 import Register from './pages/Register';
 
@@ -84,23 +86,11 @@ function App() {
             />
             <Route
               path="risk-assessment"
-              element={
-                <ModulePlaceholder
-                  title="Disease Risk Assessment (ML)"
-                  member="Member 4"
-                  description="Machine Learning risk predictor and diagnostic lab tests suggestion will be integrated here."
-                />
-              }
+              element={<RiskAssessment />}
             />
             <Route
               path="roadmap"
-              element={
-                <ModulePlaceholder
-                  title="Health Monitoring Roadmap"
-                  member="Member 4"
-                  description="Structured 3-month, 6-month, and 1-year preventive follow-up plans will be integrated here."
-                />
-              }
+              element={<HealthRoadmap />}
             />
           </Route>
 

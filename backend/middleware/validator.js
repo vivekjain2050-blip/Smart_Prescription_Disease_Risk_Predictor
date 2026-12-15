@@ -387,16 +387,18 @@ const validateCreatePatient = (req, res, next) =>
 const validateUpdatePatient = (req, res, next) =>
   validatePatientPayload(req, res, next, { isCreate: false });
 
-const validateObjectIdParam = (paramName = 'id') => (req, res, next) => {
-  const idValue = req.params?.[paramName];
-  if (typeof idValue !== 'string' || !OBJECT_ID_HEX_REGEX.test(idValue)) {
-    return res.status(400).json({
-      success: false,
-      message: 'Invalid patient profile ID'
-    });
-  }
-  next();
-};
+const validateObjectIdParam =
+  (paramName = 'id', errorMessage = 'Invalid patient profile ID') =>
+  (req, res, next) => {
+    const idValue = req.params?.[paramName];
+    if (typeof idValue !== 'string' || !OBJECT_ID_HEX_REGEX.test(idValue)) {
+      return res.status(400).json({
+        success: false,
+        message: errorMessage
+      });
+    }
+    next();
+  };
 
 const validatePatientIdParam = validateObjectIdParam('id');
 
@@ -561,6 +563,177 @@ const validateReactivateAccount = (req, res, next) => {
   next();
 };
 
+const ALLOWED_RISK_ASSESSMENT_ROOT_FIELDS = new Set(['patientProfileId', 'inputMetrics']);
+const ALLOWED_RISK_METRIC_FIELDS = new Set([
+  'age',
+  'bmi',
+  'systolicBp',
+  'diastolicBp',
+  'fastingBloodSugar',
+  'cholesterol',
+  'smoking',
+  'familyHistory'
+]);
+
+const parseBoundedNumber = (rawValue, { label, min, max, integer = false }) => {
+  if (rawValue === undefined || rawValue === null || rawValue === '' || typeof rawValue === 'boolean') {
+    return { errorMessage: `${label} is required and must be a valid number` };
+  }
+  const num = Number(rawValue);
+  if (!Number.isFinite(num)) {
+    return { errorMessage: `${label} must be a valid number` };
+  }
+  if (integer && !Number.isInteger(num)) {
+    return { errorMessage: `${label} must be a whole number` };
+  }
+  if (num < min || num > max) {
+    return { errorMessage: `${label} must be between ${min} and ${max}` };
+  }
+  return { value: Math.round(num * 100) / 100 };
+};
+
+/**
+ * Validates disease risk assessment payload (POST /api/risk-assessments).
+ */
+const validateRiskAssessmentPayload = (req, res, next) => {
+  if (!isPlainObject(req.body)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid request body format.'
+    });
+  }
+
+  for (const key of Object.keys(req.body)) {
+    if (key === 'accountOwnerId') {
+      return res.status(400).json({
+        success: false,
+        message: 'accountOwnerId cannot be supplied in the request body'
+      });
+    }
+    if (!ALLOWED_RISK_ASSESSMENT_ROOT_FIELDS.has(key)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid field in request payload: ${key}`
+      });
+    }
+  }
+
+  const { inputMetrics } = req.body;
+  if (!isPlainObject(inputMetrics)) {
+    return res.status(400).json({
+      success: false,
+      message: 'inputMetrics object is required'
+    });
+  }
+
+  for (const key of Object.keys(inputMetrics)) {
+    if (!ALLOWED_RISK_METRIC_FIELDS.has(key)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid field in inputMetrics: ${key}`
+      });
+    }
+  }
+
+  const bmiCheck = parseBoundedNumber(inputMetrics.bmi, { label: 'BMI', min: 10, max: 80 });
+  if (bmiCheck.errorMessage) {
+    return res.status(400).json({ success: false, message: bmiCheck.errorMessage });
+  }
+
+  const sbpCheck = parseBoundedNumber(inputMetrics.systolicBp, {
+    label: 'Systolic blood pressure',
+    min: 60,
+    max: 260
+  });
+  if (sbpCheck.errorMessage) {
+    return res.status(400).json({ success: false, message: sbpCheck.errorMessage });
+  }
+
+  const dbpCheck = parseBoundedNumber(inputMetrics.diastolicBp, {
+    label: 'Diastolic blood pressure',
+    min: 40,
+    max: 160
+  });
+  if (dbpCheck.errorMessage) {
+    return res.status(400).json({ success: false, message: dbpCheck.errorMessage });
+  }
+
+  if (dbpCheck.value >= sbpCheck.value) {
+    return res.status(400).json({
+      success: false,
+      message: 'Diastolic blood pressure must be lower than systolic blood pressure'
+    });
+  }
+
+  const sugarCheck = parseBoundedNumber(inputMetrics.fastingBloodSugar, {
+    label: 'Fasting blood sugar',
+    min: 40,
+    max: 600
+  });
+  if (sugarCheck.errorMessage) {
+    return res.status(400).json({ success: false, message: sugarCheck.errorMessage });
+  }
+
+  const cholCheck = parseBoundedNumber(inputMetrics.cholesterol, {
+    label: 'Cholesterol',
+    min: 80,
+    max: 600
+  });
+  if (cholCheck.errorMessage) {
+    return res.status(400).json({ success: false, message: cholCheck.errorMessage });
+  }
+
+  const sanitizedMetrics = {
+    bmi: bmiCheck.value,
+    systolicBp: sbpCheck.value,
+    diastolicBp: dbpCheck.value,
+    fastingBloodSugar: sugarCheck.value,
+    cholesterol: cholCheck.value,
+    smoking: Boolean(inputMetrics.smoking),
+    familyHistory: Boolean(inputMetrics.familyHistory)
+  };
+
+  if (
+    inputMetrics.age !== undefined &&
+    inputMetrics.age !== null &&
+    inputMetrics.age !== ''
+  ) {
+    const ageCheck = parseBoundedNumber(inputMetrics.age, {
+      label: 'Age',
+      min: 0,
+      max: 125,
+      integer: true
+    });
+    if (ageCheck.errorMessage) {
+      return res.status(400).json({ success: false, message: ageCheck.errorMessage });
+    }
+    sanitizedMetrics.age = ageCheck.value;
+  }
+
+  if (
+    inputMetrics.smoking !== undefined &&
+    typeof inputMetrics.smoking !== 'boolean'
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Smoking flag must be a boolean'
+    });
+  }
+
+  if (
+    inputMetrics.familyHistory !== undefined &&
+    typeof inputMetrics.familyHistory !== 'boolean'
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Family history flag must be a boolean'
+    });
+  }
+
+  req.sanitizedRiskAssessment = { inputMetrics: sanitizedMetrics };
+  next();
+};
+
 module.exports = {
   validateRegistration,
   validateLogin,
@@ -571,5 +744,6 @@ module.exports = {
   validatePatientIdParam,
   validateDeleteAccount,
   validateArchiveAccount,
-  validateReactivateAccount
+  validateReactivateAccount,
+  validateRiskAssessmentPayload
 };

@@ -128,15 +128,15 @@ All endpoints require `Authorization: Bearer <token>` and derive `accountOwnerId
 - `PATCH /api/patients/:id/archive` (`200 OK`): Soft-archives a non-`self` active profile (`isActive: false`) and decrements `activePatientCount`. Rejects `self` with `400`.
 - `PATCH /api/patients/:id/restore` (`200 OK`): Atomically reserves an active slot (`< 15`) and restores an archived non-`self` profile (`isActive: true`).
 
-### 3.6 Get Dashboard Summary (`Implemented Baseline` + `Phase B Target`)
+### 3.6 Get Dashboard Summary (`Implemented`)
 - **Method**: `GET`
-- **Current Implemented Endpoint**: `/api/dashboard/summary`
-- **Headers**: `Authorization: Bearer <token>` (Rate-limited & JWT-protected)
-- **Current Implemented Behavior**:
-  - Reads `req.user` (`User`) only (no `patientProfileId` parameter yet).
+- **Endpoint**: `/api/dashboard/summary?patientProfileId=<id>`
+- **Headers**: `Authorization: Bearer <token>` (Rate-limited, JWT-protected, and `resolvePatientContext()`-validated)
+- **Behavior**:
+  - Strictly requires an active `patientProfileId` query parameter belonging to `req.user._id`.
+  - Returns separated `user` (owner metadata) and `patient` (resolved `PatientProfile` clinical demographics, allergies, chronic conditions).
   - `stats` fields (`totalPrescriptions`, `totalLabReports`, `activeMedicationsCount`, `drugInteractionsDetected`) default to `0` and `recentRecords` is `[]` until Members 2 and 3 integrate their modules.
-  - `latestAssessment` is `null`, `riskTrend` is `[]`, and `assessmentStatus.available` is `false` until Member 4's ML prediction module generates a validated assessment.
-  - `healthRoadmapSummary` is `[]` and `roadmapStatus.available` is `false` until a personalized monitoring roadmap is generated.
+  - `latestAssessment`, `assessmentStatus`, `riskTrend`, `healthRoadmapSummary`, and `roadmapStatus` are populated from the selected patient's `RiskAssessment` history (Member 4).
 - **Current Implemented Response** (`200 OK`):
   ```json
   {
@@ -298,13 +298,13 @@ All endpoints require `Authorization: Bearer <token>` and derive `accountOwnerId
 
 ---
 
-## 6. Module 4: Disease Risk & Health Roadmap (Member 4 / ML Service — Proposed)
-- Status: **FastAPI heuristic stub only** ([ml-service/main.py](file:///d:/Projects/Personal/Smart_Prescription_Disease_Risk_Predictor/ml-service/main.py)); Node.js `/api/risk-assessments` **not yet implemented** (Target Branch: `member-4-ml-roadmap`).
+## 6. Module 4: Disease Risk & Health Roadmap (Member 4 / ML Service — Implemented)
+- Status: **Implemented** (`ml-service/`, `backend/models/RiskAssessment.js`, `backend/controllers/riskAssessmentController.js`, `backend/routes/riskAssessmentRoutes.js`, `frontend/src/pages/RiskAssessment.jsx`, `frontend/src/pages/HealthRoadmap.jsx`)
 
-### 6.1 FastAPI ML Endpoint: Predict Disease Risk (`Microservice Stub`)
+### 6.1 FastAPI ML Endpoint: Predict Disease Risk (`Implemented`)
 - **Method**: `POST`
 - **Service**: FastAPI (`http://localhost:8000/predict`)
-- **Design Boundary**: Remains a stateless ML inference service operating on sanitized clinical feature vectors provided by the Node.js gateway from the verified `PatientProfile` (never querying MongoDB directly or trusting client `userId`).
+- **Design Boundary**: Remains a stateless ML inference service (`scikit-learn` RandomForest classifier auto-trained on synthetic clinical data in `ml-service/train.py`, optionally enriched by Gemini API when `GEMINI_API_KEY` is configured in `ml-service/.env`) operating on sanitized clinical feature vectors provided by the Node.js gateway from the verified `PatientProfile`.
 - **Request Body**:
   ```json
   {
@@ -320,7 +320,7 @@ All endpoints require `Authorization: Bearer <token>` and derive `accountOwnerId
   }
   ```
 
-### 6.2 Node.js Gateway: Run / Save Risk Assessment (`Proposed`)
+### 6.2 Node.js Gateway: Run / Save Risk Assessment (`Implemented`)
 - **Method**: `POST`
 - **Endpoint**: `/api/risk-assessments`
 - **Headers**: `Authorization: Bearer <token>`
@@ -339,26 +339,15 @@ All endpoints require `Authorization: Bearer <token>` and derive `accountOwnerId
     }
   }
   ```
-- **Requirements**: Validate `patientProfileId` (`accountOwnerId` + `isActive: true`), source authoritative patient `age`/`gender`/clinical context from `req.patientProfile`, call FastAPI `/predict`, and persist the assessment tagged with `{ accountOwnerId, patientProfileId }`.
-- **Response** (`201 Created`):
-  ```json
-  {
-    "success": true,
-    "message": "Risk assessment saved successfully",
-    "data": {
-      "_id": "673d...",
-      "accountOwnerId": "673cf901...",
-      "patientProfileId": "673cf902...",
-      "createdAt": "2026-11-24T..."
-    }
-  }
-  ```
+- **Requirements**: Validate `patientProfileId` (`accountOwnerId` + `isActive: true`), source authoritative patient `age`/`gender`/clinical context from `req.patientProfile`, call FastAPI `/predict` (with transparent clinical gateway fallback if `ml-service` is offline), and persist the assessment tagged with `{ accountOwnerId, patientProfileId }`.
+- **Response** (`201 Created`): Returns `{ "success": true, "message": "Risk assessment saved successfully", "data": { "_id": "...", "accountOwnerId": "...", "patientProfileId": "...", "predictedDisease": "...", "riskScore": 72.5, "riskCategory": "High", "suggestedLabTests": [...], "roadmap": { ... }, "createdAt": "..." } }`.
 
-### 6.3 Node.js Gateway: Get Risk Assessment & Roadmap History (`Proposed`)
-- **Method**: `GET`
-- **Endpoint**: `/api/risk-assessments?patientProfileId=<id>`
+### 6.3 Node.js Gateway: Get & Delete Risk Assessment History (`Implemented`)
+- **Methods & Endpoints**:
+  - `GET /api/risk-assessments?patientProfileId=<id>`
+  - `DELETE /api/risk-assessments/:id?patientProfileId=<id>`
 - **Headers**: `Authorization: Bearer <token>`
-- **Requirements**: Return assessments and roadmap milestones filtered strictly by `{ accountOwnerId, patientProfileId }`.
+- **Requirements**: Return or delete assessments and roadmap milestones filtered strictly by `{ accountOwnerId, patientProfileId }`.
 
 ---
 

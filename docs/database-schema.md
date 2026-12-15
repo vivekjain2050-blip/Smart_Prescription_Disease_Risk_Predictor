@@ -149,7 +149,7 @@ Stores patient-specific drug interaction check results and active medication ale
 - **Required Indexes**:
   - `{ accountOwnerId: 1, patientProfileId: 1, checkedAt: -1 }`
 
-### 4.3 `riskassessments` Collection (Member 4 — `Proposed`)
+### 4.3 `riskassessments` Collection (Member 4 — `Implemented`)
 ```json
 {
   "_id": "ObjectId",

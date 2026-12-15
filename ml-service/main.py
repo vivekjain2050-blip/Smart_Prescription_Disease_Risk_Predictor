@@ -2,65 +2,71 @@
 FastAPI Microservice Entrypoint for Disease Risk Prediction
 Maintained by Member 4 (Branch: member-4-ml-roadmap)
 """
+from contextlib import asynccontextmanager
+import os
+from typing import List, Optional
+
+from dotenv import load_dotenv
 from fastapi import FastAPI
-from pydantic import BaseModel
-from typing import Optional, List, Dict
+from pydantic import BaseModel, Field
+
+from predict import load_prediction_model, predict_disease_risk
+
+load_dotenv()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Preload or auto-train scikit-learn artifact on startup for low-latency inference
+    load_prediction_model()
+    yield
+
 
 app = FastAPI(
     title="Smart Prescription Disease Risk Predictor - ML Service",
-    version="1.0.0"
+    version="1.1.0",
+    lifespan=lifespan,
 )
 
+
 class HealthMetricsInput(BaseModel):
-    age: int
+    age: int = Field(ge=0, le=125)
     gender: Optional[str] = "other"
-    bmi: float
-    systolicBp: float
-    diastolicBp: float
-    fastingBloodSugar: float
-    cholesterol: float
+    bmi: float = Field(ge=10, le=80)
+    systolicBp: float = Field(ge=60, le=260)
+    diastolicBp: float = Field(ge=40, le=160)
+    fastingBloodSugar: float = Field(ge=40, le=600)
+    cholesterol: float = Field(ge=80, le=600)
     smoking: Optional[bool] = False
     familyHistory: Optional[bool] = False
+    allergies: Optional[List[str]] = None
+    chronicConditions: Optional[List[str]] = None
+
 
 @app.get("/")
 def health_check():
+    model_loaded = load_prediction_model() is not None
+    gemini_enabled = bool(os.getenv("GEMINI_API_KEY", "").strip())
     return {
         "service": "ml-service",
         "status": "online",
-        "message": "Disease Risk Prediction Service is healthy"
+        "modelLoaded": model_loaded,
+        "geminiEnabled": gemini_enabled,
+        "message": "Disease Risk Prediction Service is healthy",
     }
+
 
 @app.post("/predict")
 def predict_risk(metrics: HealthMetricsInput):
     """
-    Placeholder endpoint for Model Inference.
-    Member 4 can integrate trained scikit-learn models here.
+    Predict disease risk score & category using trained scikit-learn model,
+    enriched with Gemini API recommendations when GEMINI_API_KEY is configured.
     """
-    # Baseline heuristic / placeholder response
-    risk_score = 45.0
-    category = "Moderate"
-    if metrics.fastingBloodSugar > 125 or metrics.systolicBp > 140:
-        risk_score = 75.0
-        category = "High"
-    elif metrics.fastingBloodSugar < 100 and metrics.systolicBp < 120:
-        risk_score = 20.0
-        category = "Low"
+    return predict_disease_risk(metrics.model_dump())
 
-    return {
-        "disease": "Type 2 Diabetes & Cardiovascular Risk",
-        "riskScore": risk_score,
-        "riskCategory": category,
-        "suggestedLabTests": [
-            {"testName": "HbA1c", "purpose": "Assess glycemic control over past 3 months"},
-            {"testName": "Lipid Profile", "purpose": "Check cholesterol and triglycerides"}
-        ],
-        "roadmap": {
-            "threeMonth": "Repeat fasting blood glucose and blood pressure monitoring",
-            "sixMonth": "Follow-up HbA1c test and lifestyle consultation",
-            "oneYear": "Comprehensive metabolic panel review"
-        }
-    }
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)

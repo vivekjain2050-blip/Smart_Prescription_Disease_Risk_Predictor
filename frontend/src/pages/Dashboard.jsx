@@ -568,10 +568,19 @@ const Dashboard = () => {
             )}
           </div>
 
-          <div className="pt-4 border-t border-gray-100 mt-4">
-            <p className="text-[11px] text-gray-400">
-              Personalized follow-up recommendations will be populated by the ML Risk & Roadmap module.
-            </p>
+          <div className="pt-4 border-t border-gray-100 mt-4 flex items-center justify-between gap-2">
+            <Link
+              to="/risk-assessment"
+              className="text-[11px] font-semibold text-forest hover:underline"
+            >
+              Run Risk Assessment →
+            </Link>
+            <Link
+              to="/roadmap"
+              className="text-[11px] font-semibold text-forest hover:underline"
+            >
+              Full Roadmap →
+            </Link>
           </div>
         </div>
       </div>
