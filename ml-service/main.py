@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 
 from document_extractor import (
     DocumentExtractionError,
-    extract_document_packet,
     extract_from_uploaded_files,
     extract_single_document,
 )
@@ -102,40 +101,6 @@ async def extract_clinical_document(
 
     try:
         return extract_single_document(
-            file.filename or "document",
-            file.content_type or "",
-            content,
-            parsed_context,
-        )
-    except DocumentExtractionError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/extract-packet")
-async def extract_clinical_document_packet(
-    file: UploadFile = File(...),
-    patientContext: Optional[str] = Form(default=None),
-):
-    """
-    Extract one or multiple chronological subdocuments from a clinical document or multi-document PDF packet.
-    """
-    parsed_context = {}
-    if patientContext:
-        try:
-            loaded = json.loads(patientContext)
-            if isinstance(loaded, dict):
-                parsed_context = loaded
-        except json.JSONDecodeError:
-            parsed_context = {}
-
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if len(content) > MAX_FILE_BYTES:
-        raise HTTPException(status_code=400, detail="Uploaded file exceeds the 10 MB limit.")
-
-    try:
-        return extract_document_packet(
             file.filename or "document",
             file.content_type or "",
             content,

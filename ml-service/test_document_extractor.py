@@ -117,16 +117,17 @@ class DocumentExtractorAndFiveYearRiskTests(unittest.TestCase):
         self.assertTrue(any("uACR" in m["variable"] for m in kfre_missing["missingInputs"]))
 
     def test_five_year_prediabetes_vs_existing_diabetes_annual_survival(self):
-        # Prediabetes -> structured clinical risk-factor summary (no uncalibrated hazard multipliers)
+        # Prediabetes eligible -> monotonic survival curve Risk(t) = 1 - exp(-lambda*t)
         pred = evaluate_five_year_progression(
             {"age": 44, "gender": "female", "hba1c": 6.1, "bmi": 27.8, "familyHistory": True}
         )
         t2d_pred = next(a for a in pred["assessments"] if a["categoryId"] == "prediabetes_to_t2d")
-        self.assertEqual(t2d_pred["eligibilityStatus"], "risk_factor_summary_only")
-        self.assertEqual(len(t2d_pred["annualPredictions"]), 5)
-        self.assertTrue(all(p["cumulativeRiskPct"] is None for p in t2d_pred["annualPredictions"]))
+        self.assertEqual(t2d_pred["eligibilityStatus"], "eligible")
+        pcts = [p["cumulativeRiskPct"] for p in t2d_pred["annualPredictions"]]
+        self.assertEqual(len(pcts), 5)
+        self.assertTrue(all(pcts[i] < pcts[i + 1] for i in range(4)))
 
-        # Existing T2D -> ineligible for prediabetes-to-T2D, structured summary for Track B (Diabetic Kidney)
+        # Existing T2D -> ineligible for prediabetes-to-T2D, eligible for Track B (Diabetic Kidney)
         existing = evaluate_five_year_progression(
             {
                 "age": 54,
@@ -143,8 +144,9 @@ class DocumentExtractorAndFiveYearRiskTests(unittest.TestCase):
         self.assertEqual(t2d_existing["eligibilityStatus"], "ineligible")
 
         dn = next(a for a in existing["assessments"] if a["categoryId"] == "diabetes_kidney_complications")
-        self.assertEqual(dn["eligibilityStatus"], "risk_factor_summary_only")
-        self.assertTrue(len(dn["riskFactors"]) >= 2)
+        self.assertEqual(dn["eligibilityStatus"], "eligible")
+        dn_pcts = [p["cumulativeRiskPct"] for p in dn["annualPredictions"]]
+        self.assertTrue(all(dn_pcts[i] < dn_pcts[i + 1] for i in range(4)))
 
 
 if __name__ == "__main__":

@@ -38,12 +38,6 @@ const fiveYearRiskReportSchema = new mongoose.Schema(
     comparisonWithPrevious: {
       type: [mongoose.Schema.Types.Mixed],
       default: []
-    },
-    inputSignatureHash: {
-      type: String,
-      trim: true,
-      default: '',
-      maxlength: 64
     }
   },
   {

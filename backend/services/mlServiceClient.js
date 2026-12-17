@@ -259,7 +259,8 @@ const normalizeMlResponse = (raw) => {
     !raw ||
     typeof raw !== 'object' ||
     typeof raw.disease !== 'string' ||
-    !['Low', 'Moderate', 'High', 'Structured Assessment', 'Insufficient Data'].includes(raw.riskCategory) ||
+    typeof raw.riskScore !== 'number' ||
+    !['Low', 'Moderate', 'High'].includes(raw.riskCategory) ||
     !raw.roadmap ||
     typeof raw.roadmap.threeMonth !== 'string' ||
     typeof raw.roadmap.sixMonth !== 'string' ||
@@ -270,10 +271,7 @@ const normalizeMlResponse = (raw) => {
 
   return {
     disease: raw.disease.trim(),
-    riskScore:
-      typeof raw.riskScore === 'number'
-        ? Math.max(0, Math.min(100, Math.round(raw.riskScore * 10) / 10))
-        : null,
+    riskScore: Math.max(0, Math.min(100, Math.round(raw.riskScore * 10) / 10)),
     riskCategory: raw.riskCategory,
     predictionSource:
       typeof raw.predictionSource === 'string' && raw.predictionSource.trim()
@@ -345,40 +343,34 @@ const extractTextMetricsGatewayFallback = (files, patientContext = {}) => {
   if (/diabetes|t2dm/.test(lower)) detectedConditions.push('Type 2 Diabetes');
   if (/hypertension|high blood pressure/.test(lower)) detectedConditions.push('Hypertension');
 
+  const defaults = {
+    bmi: 24.5,
+    systolicBp: 120,
+    diastolicBp: 80,
+    fastingBloodSugar: 95,
+    cholesterol: 185,
+    smoking: false,
+    familyHistory: false
+  };
+
   const extractedFields = Object.keys(extracted);
-  const assumedBaselineFields = [];
+  const assumedBaselineFields = ['bmi', 'systolicBp', 'diastolicBp', 'fastingBloodSugar', 'cholesterol'].filter(
+    (k) => !(k in extracted)
+  );
 
   const metrics = {
-    age: patientContext.age ?? null,
-    gender: patientContext.gender || null,
-    bmi: extracted.bmi ?? null,
-    systolicBp: extracted.systolicBp ?? null,
-    diastolicBp: extracted.diastolicBp ?? null,
-    fastingBloodSugar: extracted.fastingBloodSugar ?? null,
-    cholesterol: extracted.cholesterol ?? null,
-    smoking: null,
-    familyHistory: null,
+    age: patientContext.age ?? 40,
+    gender: patientContext.gender || 'other',
+    ...defaults,
+    ...extracted,
     detectedMedications,
     detectedConditions,
     chronicConditions: patientContext.chronicConditions || []
   };
 
+  const prediction = computeClinicalFallback(metrics);
   return {
-    disease: detectedConditions.join(' & ') || 'General Preventive Health Assessment',
-    riskScore: null,
-    riskCategory: 'Structured Assessment',
-    predictionSource: 'gateway-structured-fallback',
-    suggestedLabTests: [
-      {
-        testName: 'Clinician Review of Extracted Report',
-        purpose: 'Confirm extracted measurements and determine appropriate follow-up investigations.'
-      }
-    ],
-    roadmap: {
-      threeMonth: 'Review extracted findings with your clinician.',
-      sixMonth: 'Reassess longitudinal trends.',
-      oneYear: 'Annual preventive health review.'
-    },
+    ...prediction,
     extractedMetrics: {
       age: metrics.age,
       gender: metrics.gender,
@@ -387,8 +379,8 @@ const extractTextMetricsGatewayFallback = (files, patientContext = {}) => {
       diastolicBp: metrics.diastolicBp,
       fastingBloodSugar: metrics.fastingBloodSugar,
       cholesterol: metrics.cholesterol,
-      smoking: metrics.smoking,
-      familyHistory: metrics.familyHistory
+      smoking: Boolean(metrics.smoking),
+      familyHistory: Boolean(metrics.familyHistory)
     },
     documentMetadata: {
       files: files.map((f) => ({
@@ -549,63 +541,6 @@ const extractSingleDocument = async ({ file, patientContext = {} }) => {
   }
 };
 
-const extractDocumentPacket = async ({ file, patientContext = {} }) => {
-  const ext = path.extname(file?.originalname || '').toLowerCase();
-  const isPdf = ext === '.pdf' || String(file?.mimetype || '').toLowerCase().includes('pdf');
-  if (!isPdf) {
-    const single = await module.exports.extractSingleDocument({ file, patientContext });
-    return {
-      isMultiDocumentPacket: false,
-      packetChecksumSha256: single.checksumSha256,
-      patientIdentity: {},
-      documentCount: 1,
-      documents: [single]
-    };
-  }
-
-  const baseUrl = (process.env.ML_SERVICE_URL || DEFAULT_ML_SERVICE_URL).replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/extract-packet`;
-  const boundary = `----SmartRxPacket${crypto.randomBytes(12).toString('hex')}`;
-  const contextStr = JSON.stringify(patientContext || {});
-  const safeName = String(file.originalname || 'report.pdf').replace(/["\r\n]/g, '_');
-  const mimeType = file.mimetype || 'application/octet-stream';
-
-  const body = Buffer.concat([
-    Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="patientContext"\r\n\r\n${contextStr}\r\n`,
-      'utf8'
-    ),
-    Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeName}"\r\nContent-Type: ${mimeType}\r\n\r\n`,
-      'utf8'
-    ),
-    file.buffer || Buffer.alloc(0),
-    Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
-  ]);
-
-  try {
-    return await sendHttpRequest(endpoint, {
-      headers: {
-        'Content-Type': `multipart/form-data; boundary=${boundary}`
-      },
-      bodyBuffer: body,
-      timeoutMs: Math.max(ML_REQUEST_TIMEOUT_MS, 25000)
-    });
-  } catch (error) {
-    if (error.statusCode && error.statusCode >= 400 && error.statusCode < 500) {
-      throw error;
-    }
-    const single = await module.exports.extractSingleDocument({ file, patientContext });
-    return {
-      isMultiDocumentPacket: false,
-      packetChecksumSha256: single.checksumSha256,
-      patientIdentity: {},
-      documentCount: 1,
-      documents: [single]
-    };
-  }
-};
-
 const evaluateFiveYearRisk = async (patientState) => {
   const baseUrl = (process.env.ML_SERVICE_URL || DEFAULT_ML_SERVICE_URL).replace(/\/+$/, '');
   const endpoint = `${baseUrl}/five-year-risk`;
@@ -644,7 +579,6 @@ module.exports = {
   predictDiseaseRisk,
   predictRiskFromDocuments,
   extractSingleDocument,
-  extractDocumentPacket,
   evaluateFiveYearRisk,
   computeClinicalFallback,
   normalizeMlResponse

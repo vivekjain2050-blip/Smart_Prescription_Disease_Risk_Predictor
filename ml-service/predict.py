@@ -13,13 +13,20 @@ import urllib.request
 
 import joblib
 
+from preprocess import (
+    compute_clinical_risk_score,
+    metrics_to_dataframe,
+    score_to_category,
+)
 from train import DEFAULT_MODEL_PATH, train_model
 
 _MODEL_CACHE: Optional[Dict[str, Any]] = None
 
+ALLOWED_CATEGORIES = {"Low", "Moderate", "High"}
+
 
 def load_prediction_model(model_path: str | Path = DEFAULT_MODEL_PATH) -> Optional[Dict[str, Any]]:
-    """Load the serialized scikit-learn pipeline artifact if present."""
+    """Load the serialized scikit-learn pipeline artifact, training automatically if absent."""
     global _MODEL_CACHE
     if _MODEL_CACHE is not None:
         return _MODEL_CACHE
@@ -42,12 +49,12 @@ def load_prediction_model(model_path: str | Path = DEFAULT_MODEL_PATH) -> Option
 
 
 def determine_primary_disease(metrics: Dict[str, Any]) -> str:
-    """Identify the primary clinical domain from verified vitals and document context without inventing missing values."""
-    sugar = float(metrics["fastingBloodSugar"]) if metrics.get("fastingBloodSugar") is not None else None
-    sbp = float(metrics["systolicBp"]) if metrics.get("systolicBp") is not None else None
-    dbp = float(metrics["diastolicBp"]) if metrics.get("diastolicBp") is not None else None
-    chol = float(metrics["cholesterol"]) if metrics.get("cholesterol") is not None else None
-    bmi = float(metrics["bmi"]) if metrics.get("bmi") is not None else None
+    """Identify the dominant cardiometabolic risk domain from clinical vitals and document context."""
+    sugar = float(metrics["fastingBloodSugar"])
+    sbp = float(metrics["systolicBp"])
+    dbp = float(metrics["diastolicBp"])
+    chol = float(metrics["cholesterol"])
+    bmi = float(metrics["bmi"])
 
     context_text = " ".join(
         list(metrics.get("detectedConditions") or [])
@@ -55,19 +62,8 @@ def determine_primary_disease(metrics: Dict[str, Any]) -> str:
         + list(metrics.get("detectedMedications") or [])
     ).lower()
 
-    diabetes_signal = 0.0
-    if sugar is not None:
-        diabetes_signal += (sugar - 95.0) / 30.0
-    if bmi is not None:
-        diabetes_signal += (bmi - 25.0) / 10.0
-
-    cardio_signal = 0.0
-    if sbp is not None:
-        cardio_signal += (sbp - 120.0) / 20.0
-    if dbp is not None:
-        cardio_signal += (dbp - 80.0) / 12.0
-    if chol is not None:
-        cardio_signal += (chol - 190.0) / 40.0
+    diabetes_signal = (sugar - 95.0) / 30.0 + (bmi - 25.0) / 10.0
+    cardio_signal = (sbp - 120.0) / 20.0 + (dbp - 80.0) / 12.0 + (chol - 190.0) / 40.0
 
     if any(k in context_text for k in ("diabetes", "t2dm", "metformin", "insulin", "glimepiride")):
         diabetes_signal += 1.3
@@ -79,26 +75,26 @@ def determine_primary_disease(metrics: Dict[str, Any]) -> str:
 
     if diabetes_signal >= 1.2 and cardio_signal >= 1.2:
         return "Type 2 Diabetes & Cardiovascular Risk"
-    if diabetes_signal > cardio_signal and ((sugar is not None and sugar >= 100) or diabetes_signal >= 1.0):
+    if diabetes_signal > cardio_signal and (sugar >= 100 or diabetes_signal >= 1.0):
         return "Type 2 Diabetes & Glycemic Risk"
-    if (sbp is not None and sbp >= 130) or (dbp is not None and dbp >= 85) or (chol is not None and chol >= 200) or cardio_signal >= 1.0:
+    if sbp >= 130 or dbp >= 85 or chol >= 200 or cardio_signal >= 1.0:
         return "Hypertension & Cardiovascular Risk"
-    return "General Preventive Health Assessment"
+    return "Cardiometabolic Wellness Profile"
 
 
 def build_clinical_recommendations(
-    metrics: Dict[str, Any], _risk_category: str = "Structured Assessment"
+    metrics: Dict[str, Any], risk_category: str
 ) -> Dict[str, Any]:
-    """Generate evidence-aligned fallback lab tests and monitoring steps from verified non-null metrics."""
-    sugar = float(metrics["fastingBloodSugar"]) if metrics.get("fastingBloodSugar") is not None else None
-    sbp = float(metrics["systolicBp"]) if metrics.get("systolicBp") is not None else None
-    dbp = float(metrics["diastolicBp"]) if metrics.get("diastolicBp") is not None else None
-    chol = float(metrics["cholesterol"]) if metrics.get("cholesterol") is not None else None
-    bmi = float(metrics["bmi"]) if metrics.get("bmi") is not None else None
-    smoking = metrics.get("smoking") is True
+    """Generate evidence-aligned fallback lab tests and a 3/6/12-month monitoring roadmap."""
+    sugar = float(metrics["fastingBloodSugar"])
+    sbp = float(metrics["systolicBp"])
+    dbp = float(metrics["diastolicBp"])
+    chol = float(metrics["cholesterol"])
+    bmi = float(metrics["bmi"])
+    smoking = bool(metrics.get("smoking"))
 
     tests: List[Dict[str, str]] = []
-    if sugar is not None and sugar >= 100:
+    if sugar >= 100:
         tests.append(
             {
                 "testName": "HbA1c (Glycated Hemoglobin)",
@@ -113,7 +109,7 @@ def build_clinical_recommendations(
             }
         )
 
-    if (chol is not None and chol >= 200) or (bmi is not None and bmi >= 25):
+    if chol >= 200 or bmi >= 25:
         tests.append(
             {
                 "testName": "Complete Lipid Profile (LDL, HDL, Triglycerides)",
@@ -128,7 +124,7 @@ def build_clinical_recommendations(
             }
         )
 
-    if (sbp is not None and sbp >= 130) or (dbp is not None and dbp >= 85):
+    if sbp >= 130 or dbp >= 85:
         tests.append(
             {
                 "testName": "Renal Function Panel & Serum Electrolytes",
@@ -136,23 +132,44 @@ def build_clinical_recommendations(
             }
         )
 
+    if risk_category == "High":
+        tests.append(
+            {
+                "testName": "12-Lead Resting ECG",
+                "purpose": "Screen baseline cardiac rhythm and electrical activity for elevated risk.",
+            }
+        )
+
     bp_note = (
         "log home blood pressure twice daily and reduce sodium intake"
-        if (sbp is not None and sbp >= 130) or (dbp is not None and dbp >= 85)
-        else "check resting blood pressure during clinic visits"
+        if sbp >= 130 or dbp >= 85
+        else "check resting blood pressure monthly"
     )
     sugar_note = (
         "monitor fasting glucose weekly and prioritize low-glycemic meals"
-        if sugar is not None and sugar >= 100
+        if sugar >= 100
         else "maintain balanced carbohydrate intake and regular meal timing"
     )
     smoke_note = " Enroll in a structured smoking cessation program." if smoking else ""
 
-    roadmap = {
-        "threeMonth": f"Review verified findings with your clinician; {bp_note}, and {sugar_note}.{smoke_note}",
-        "sixMonth": "Re-evaluate longitudinal laboratory trends and preventive care targets with your healthcare provider.",
-        "oneYear": "Complete annual comprehensive preventive health review and recalculate eligible risk models.",
-    }
+    if risk_category == "High":
+        roadmap = {
+            "threeMonth": f"Schedule physician review within 2-4 weeks; {bp_note}, and {sugar_note}.{smoke_note}",
+            "sixMonth": "Repeat HbA1c and fasting lipid panel to measure response to treatment and lifestyle adjustments.",
+            "oneYear": "Complete comprehensive cardiometabolic evaluation, renal screening, and annual preventive checkup.",
+        }
+    elif risk_category == "Moderate":
+        roadmap = {
+            "threeMonth": f"Adopt 150 minutes/week of moderate aerobic activity; {bp_note} and {sugar_note}.{smoke_note}",
+            "sixMonth": "Re-evaluate BMI, blood pressure trend, and repeat fasting glucose/lipid screening with your clinician.",
+            "oneYear": "Conduct annual comprehensive metabolic panel and update longitudinal disease risk profile.",
+        }
+    else:
+        roadmap = {
+            "threeMonth": f"Maintain balanced nutrition, hydration, and regular physical activity; {bp_note}.{smoke_note}",
+            "sixMonth": "Review weight, blood pressure, and preventive wellness habits during mid-year check-in.",
+            "oneYear": "Complete annual preventive blood panel (fasting glucose and lipid profile) to sustain low risk.",
+        }
 
     return {"suggestedLabTests": tests, "roadmap": roadmap}
 
@@ -160,12 +177,13 @@ def build_clinical_recommendations(
 def generate_gemini_recommendations(
     metrics: Dict[str, Any],
     disease: str,
-    risk_score: Any,
+    risk_score: float,
     risk_category: str,
 ) -> Optional[Dict[str, Any]]:
     """
     Optionally call Google Gemini API (when GEMINI_API_KEY is configured) to generate
-    tailored diagnostic lab test recommendations and a preventive roadmap.
+    tailored diagnostic lab test recommendations and a 3/6/12-month preventive roadmap.
+    Returns None when unconfigured or on error so the caller falls back safely.
     """
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -183,17 +201,16 @@ def generate_gemini_recommendations(
 
     prompt = (
         "You are a clinical preventive-health decision-support assistant. "
-        "Given the verified patient metrics below (note: 'None' means unavailable — never invent missing numbers), "
-        "return STRICT JSON with two keys:\n"
+        "Given the patient metrics and ML risk prediction below, return STRICT JSON with two keys:\n"
         "1. \"suggestedLabTests\": array of 2 to 4 objects, each with \"testName\" and \"purpose\" (concise 1-sentence reason).\n"
         "2. \"roadmap\": object with keys \"threeMonth\", \"sixMonth\", \"oneYear\" (each a concise actionable preventive plan).\n"
-        "Do not prescribe specific drug dosages.\n\n"
+        "Do not prescribe specific drug dosages; recommend consulting a clinician for High risk.\n\n"
         f"Patient Context: Age={metrics.get('age')}, Gender={metrics.get('gender')}, "
         f"BMI={metrics.get('bmi')}, BP={metrics.get('systolicBp')}/{metrics.get('diastolicBp')} mmHg, "
         f"FastingBloodSugar={metrics.get('fastingBloodSugar')} mg/dL, Cholesterol={metrics.get('cholesterol')} mg/dL, "
-        f"Smoking={metrics.get('smoking')}, FamilyHistory={metrics.get('familyHistory')}, "
+        f"Smoking={bool(metrics.get('smoking'))}, FamilyHistory={bool(metrics.get('familyHistory'))}, "
         f"Allergies=[{allergies}], ChronicConditions=[{conditions}], Medications=[{medications}].\n"
-        f"Domain Focus: {disease}, Assessment Type: {risk_category}."
+        f"ML Prediction: DiseaseFocus={disease}, RiskScore={risk_score}/100, RiskCategory={risk_category}."
     )
 
     payload = {
@@ -263,20 +280,67 @@ def generate_gemini_recommendations(
 
 def predict_disease_risk(metrics: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Generate structured clinical assessment and guideline-aligned recommendations
-    without fabricating unvalidated numerical risk percentages or substituting missing defaults.
+    Run scikit-learn risk classification + clinical continuous score calibration,
+    then enrich lab tests and 3/6/12-month roadmap via Gemini API if configured.
     """
-    disease = determine_primary_disease(metrics)
-    risk_category = "Structured Assessment"
-    risk_score = None
+    clinical_score = compute_clinical_risk_score(
+        age=float(metrics.get("age", 35)),
+        bmi=float(metrics["bmi"]),
+        systolic_bp=float(metrics["systolicBp"]),
+        diastolic_bp=float(metrics["diastolicBp"]),
+        fasting_blood_sugar=float(metrics["fastingBloodSugar"]),
+        cholesterol=float(metrics["cholesterol"]),
+        smoking=bool(metrics.get("smoking")),
+        family_history=bool(metrics.get("familyHistory")),
+    )
 
-    gemini_result = generate_gemini_recommendations(metrics, disease, "N/A", risk_category)
+    model_artifact = load_prediction_model()
+    ml_used = False
+    risk_score = clinical_score
+    risk_category = score_to_category(clinical_score)
+
+    if model_artifact and "pipeline" in model_artifact:
+        try:
+            pipeline = model_artifact["pipeline"]
+            features_df = metrics_to_dataframe(metrics)
+            proba = pipeline.predict_proba(features_df)[0]
+            classes = list(model_artifact.get("classes") or pipeline.classes_)
+            class_probs = {str(cls): float(p) for cls, p in zip(classes, proba)}
+
+            # Expected risk score from model class probabilities (Low=20, Moderate=50, High=82)
+            expected_ml_score = (
+                class_probs.get("Low", 0.0) * 20.0
+                + class_probs.get("Moderate", 0.0) * 50.0
+                + class_probs.get("High", 0.0) * 82.0
+            )
+            blended_score = round(0.65 * expected_ml_score + 0.35 * clinical_score, 1)
+            risk_score = float(max(2.0, min(98.0, blended_score)))
+
+            predicted_cls = str(pipeline.predict(features_df)[0])
+            risk_category = (
+                predicted_cls if predicted_cls in ALLOWED_CATEGORIES else score_to_category(risk_score)
+            )
+            ml_used = True
+        except Exception as exc:
+            print(f"[ML Warning] Inference fallback triggered: {type(exc).__name__}")
+
+    # Incorporate documented prescription/condition burden when vitals alone are partially baseline
+    doc_conditions = metrics.get("detectedConditions") or []
+    doc_meds = metrics.get("detectedMedications") or []
+    if doc_conditions or doc_meds:
+        clinical_burden_boost = min(18.0, len(doc_conditions) * 6.0 + len(doc_meds) * 2.5)
+        risk_score = float(max(2.0, min(98.0, round(risk_score + clinical_burden_boost, 1))))
+        risk_category = score_to_category(risk_score)
+
+    disease = determine_primary_disease(metrics)
+    gemini_result = generate_gemini_recommendations(metrics, disease, risk_score, risk_category)
+
     if gemini_result is not None:
         recommendations = gemini_result
-        source = "clinical-structured+gemini"
+        source = "scikit-learn+gemini" if ml_used else "clinical-rules+gemini"
     else:
         recommendations = build_clinical_recommendations(metrics, risk_category)
-        source = "clinical-structured-rules"
+        source = "scikit-learn+clinical-rules" if ml_used else "clinical-rules"
 
     return {
         "disease": disease,

@@ -409,12 +409,8 @@ const RiskAssessment = () => {
         setAssessments((prev) => [created, ...prev]);
         setActiveAssessment(created);
         setSelectedFiles([]);
-        const scoreSummary =
-          created.riskScore !== null && created.riskScore !== undefined
-            ? `${created.riskCategory} Risk · ${created.riskScore}%`
-            : created.riskCategory;
         setSubmitSuccess(
-          `Report analyzed for ${selectedPatient?.name || 'patient'} (${scoreSummary}).`
+          `Report analyzed for ${selectedPatient?.name || 'patient'} (${created.riskCategory} Risk · ${created.riskScore}%).`
         );
       } else {
         setSubmitError('Unexpected response while analyzing the uploaded report.');
@@ -481,12 +477,8 @@ const RiskAssessment = () => {
         const created = res.data;
         setAssessments((prev) => [created, ...prev]);
         setActiveAssessment(created);
-        const scoreSummary =
-          created.riskScore !== null && created.riskScore !== undefined
-            ? `${created.riskCategory} Risk · ${created.riskScore}%`
-            : created.riskCategory;
         setSubmitSuccess(
-          `Risk assessment generated for ${selectedPatient?.name || 'patient'} (${scoreSummary}).`
+          `Risk assessment generated for ${selectedPatient?.name || 'patient'} (${created.riskCategory} Risk · ${created.riskScore}%).`
         );
       } else {
         setSubmitError('Unexpected response while saving the risk assessment.');
@@ -577,9 +569,8 @@ const RiskAssessment = () => {
   }
 
   const trendData = [...assessments]
-    .filter((item) => typeof item.riskScore === 'number' && Number.isFinite(item.riskScore))
-    .sort((a, b) => new Date(a.assessmentDate || 0) - new Date(b.assessmentDate || 0))
-    .slice(-10)
+    .slice(0, 10)
+    .reverse()
     .map((item, idx) => ({
       date: item.assessmentDate
         ? new Date(item.assessmentDate).toLocaleDateString('en-US', {
@@ -1055,11 +1046,9 @@ const RiskAssessment = () => {
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    {activeAssessment.riskScore !== null && activeAssessment.riskScore !== undefined && (
-                      <span className="text-2xl sm:text-3xl font-bold text-forest-dark">
-                        {activeAssessment.riskScore}%
-                      </span>
-                    )}
+                    <span className="text-2xl sm:text-3xl font-bold text-forest-dark">
+                      {activeAssessment.riskScore}%
+                    </span>
                     <span
                       className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${getRiskBadgeStyle(
                         activeAssessment.riskCategory
@@ -1098,11 +1087,7 @@ const RiskAssessment = () => {
                         {
                           key: 'systolicBp',
                           label: 'BP (mmHg)',
-                          val:
-                            activeAssessment.inputMetrics?.systolicBp != null &&
-                            activeAssessment.inputMetrics?.diastolicBp != null
-                              ? `${activeAssessment.inputMetrics.systolicBp}/${activeAssessment.inputMetrics.diastolicBp}`
-                              : null
+                          val: `${activeAssessment.inputMetrics?.systolicBp}/${activeAssessment.inputMetrics?.diastolicBp}`
                         },
                         {
                           key: 'fastingBloodSugar',
@@ -1120,7 +1105,6 @@ const RiskAssessment = () => {
                           val: activeAssessment.inputMetrics?.age
                         }
                       ].map((metric) => {
-                        const hasVal = metric.val !== null && metric.val !== undefined && metric.val !== '';
                         const wasExtracted =
                           extractedFieldsSet.has(metric.key) ||
                           (metric.key === 'age' && profileResolvedAge !== null);
@@ -1130,11 +1114,9 @@ const RiskAssessment = () => {
                             className="p-2 rounded-lg bg-white border border-ivory-dark"
                           >
                             <p className="text-[10px] text-gray-500">{metric.label}</p>
-                            <p className="text-xs font-bold text-forest-dark">
-                              {hasVal ? metric.val : 'Not supplied'}
-                            </p>
+                            <p className="text-xs font-bold text-forest-dark">{metric.val}</p>
                             <p className="text-[9px] text-sage-dark font-medium">
-                              {!hasVal ? 'Missing' : wasExtracted ? 'Extracted' : 'Verified profile'}
+                              {wasExtracted ? 'Extracted' : 'Baseline default'}
                             </p>
                           </div>
                         );

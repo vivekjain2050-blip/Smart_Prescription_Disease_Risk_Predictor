@@ -64,7 +64,6 @@ LAB_PARAMETER_SPECS: Dict[str, Dict[str, Any]] = {
         "criticalHigh": 400.0,
         "mmolFactor": 18.018,
         "patterns": [
-            r"fasting\s*plasma\s*glucose",
             r"fasting\s*blood\s*(?:sugar|glucose)",
             r"fasting\s*glucose",
             r"\bfbs\b",
@@ -149,7 +148,7 @@ LAB_PARAMETER_SPECS: Dict[str, Dict[str, Any]] = {
         "refMin": 60.0,
         "refMax": 140.0,
         "criticalLow": 15.0,
-        "patterns": [r"\begfr\s*\([^)]+\)", r"\begfr\b", r"estimated\s*gfr"],
+        "patterns": [r"\begfr\b", r"estimated\s*gfr"],
     },
     "uacr": {
         "name": "Urine Albumin-Creatinine Ratio (uACR)",
@@ -371,24 +370,19 @@ def _infer_mime_type(ext: str, content_type: str = "") -> str:
     return mapping.get(ext, "application/octet-stream")
 
 
-def _extract_pdf_pages(data: bytes) -> List[Tuple[int, str]]:
+def _extract_text_from_pdf(data: bytes) -> str:
     if PdfReader is None:
-        return []
+        return ""
     try:
         reader = PdfReader(io.BytesIO(data))
-        pages: List[Tuple[int, str]] = []
+        chunks = []
         for idx, page in enumerate(reader.pages, start=1):
-            page_text = (page.extract_text() or "").strip()
-            pages.append((idx, page_text))
-        return pages
+            page_text = page.extract_text() or ""
+            if page_text.strip():
+                chunks.append(f"[Page {idx}]\n{page_text.strip()}")
+        return "\n".join(chunks).strip()
     except Exception:
-        return []
-
-
-def _extract_text_from_pdf(data: bytes) -> str:
-    pages = _extract_pdf_pages(data)
-    chunks = [f"[Page {idx}]\n{txt}" for idx, txt in pages if txt]
-    return "\n".join(chunks).strip()
+        return ""
 
 
 def _extract_text_from_docx(data: bytes) -> str:
@@ -476,29 +470,17 @@ def classify_observation_status(
 
 def _parse_document_date(text: str) -> Optional[str]:
     date_patterns = [
-        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|document\s*date|date)\s*[:=\-]?\s*(\d{4}-\d{2}-\d{2})",
-        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|document\s*date|date)\s*[:=\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})",
-        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|document\s*date|date)\s*[:=\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4})",
-        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|document\s*date|date)\s*[:=\-]?\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
+        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|date)\s*[:=\-]?\s*(\d{4}-\d{2}-\d{2})",
+        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|date)\s*[:=\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})",
+        r"(?:report\s*date|collection\s*date|sample\s*date|examination\s*date|visit\s*date|date)\s*[:=\-]?\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
         r"\b(\d{4}-\d{2}-\d{2})\b",
-        r"\b(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\b",
     ]
     for pat in date_patterns:
         match = re.search(pat, text, re.IGNORECASE)
         if not match:
             continue
-        raw = match.group(1).strip().replace(",", "")
-        for fmt in (
-            "%Y-%m-%d",
-            "%d/%m/%Y",
-            "%m/%d/%Y",
-            "%d-%m-%Y",
-            "%d/%m/%y",
-            "%d %b %Y",
-            "%d %B %Y",
-            "%b %d %Y",
-            "%B %d %Y",
-        ):
+        raw = match.group(1).strip()
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y", "%d/%m/%y", "%b %d, %Y", "%B %d, %Y", "%b %d %Y"):
             try:
                 parsed = datetime.strptime(raw, fmt)
                 if 1990 <= parsed.year <= 2035:
@@ -513,13 +495,11 @@ def _parse_document_metadata_fields(text: str, filename: str) -> Dict[str, Any]:
     category = "lab_report"
     if re.search(r"\bdischarge\s+summary\b", lower):
         category = "discharge_summary"
-    elif re.search(r"document\s*type\s*[:=\-]?\s*consultation\s*note|\bclinician\s*follow[\-\s]?up\s*note\b|\bconsultation\s*note\b", lower):
-        category = "consultation_note"
-    elif re.search(r"document\s*type\s*[:=\-]?\s*ecg|\becg\s+report\b|\belectrocardiogram\b", lower):
+    elif re.search(r"\becg\b|\belectrocardiogram\b", lower):
         category = "ecg_report"
-    elif re.search(r"document\s*type\s*[:=\-]?\s*imaging|\bx-ray\b|\bmri\b|\bct\s+scan\b|\bultrasound\b", lower):
+    elif re.search(r"\bx-ray\b|\bmri\b|\bct\s+scan\b|\bultrasound\b|\bimaging\b", lower):
         category = "imaging_report"
-    elif re.search(r"document\s*type\s*[:=\-]?\s*prescription|\boutpatient\s*prescription\b|\brx\b|\bprescription\b|\btab\b|\bcap\b|\bonce\s+daily\b|\bbd\b|\bod\b", lower):
+    elif re.search(r"\brx\b|\bprescription\b|\btab\b|\bcap\b|\bonce\s+daily\b|\bbd\b|\bod\b", lower):
         if not re.search(r"\bhba1c\b|\bcholesterol\b|\bcreatinine\b|\begfr\b", lower):
             category = "prescription"
     elif re.search(r"\bconsultation\b|\bprogress\s+note\b", lower):
@@ -719,54 +699,29 @@ def extract_clinical_metrics_from_text(text: str) -> Dict[str, Any]:
                 }
             )
 
-    # 3. Height, Weight & BMI (extract heightCm and weightKg individually; derive BMI only when both exist)
-    wt_match = re.search(r"(?:weight(?:\s*\([^)]*\))?|\bwt\b)\s*[:=\-]?\s*(\d{2,3}(?:\.\d+)?)\s*kg", lower_text)
-    ht_match = re.search(r"(?:height(?:\s*\([^)]*\))?|\bht\b)\s*[:=\-]?\s*(\d{2,3}(?:\.\d+)?)\s*cm", lower_text)
-    if wt_match:
-        wt = _bounded_float(wt_match.group(1), 15, 350)
-        if wt is not None:
-            metrics["weightKg"] = wt
-            observations.append(
-                {
-                    "parameterKey": "weightKg",
-                    "parameterName": "Body Weight",
-                    "category": "vitals",
-                    "value": wt,
-                    "unit": "kg",
-                    "normalizedValue": wt,
-                    "normalizedUnit": "kg",
-                    "referenceRangeText": "",
-                    "referenceMin": None,
-                    "referenceMax": None,
-                    "status": "Within reference range",
-                    "confidence": 0.92,
-                }
-            )
-    if ht_match:
-        ht = _bounded_float(ht_match.group(1), 50, 260)
-        if ht is not None:
-            metrics["heightCm"] = ht
-
+    # 3. BMI (or derive from weight + height if both present)
     bmi_match = re.search(r"(?:body\s*mass\s*index|\bbmi\b)\s*[:=\-]?\s*(\d{2}(?:\.\d+)?)", lower_text)
     if bmi_match:
         bmi = _bounded_float(bmi_match.group(1), 10, 80)
         if bmi is not None:
             metrics["bmi"] = bmi
-    elif "weightKg" in metrics and "heightCm" in metrics:
-        ht_m = float(metrics["heightCm"]) / 100.0
-        if ht_m > 0.5:
-            bmi = _bounded_float(float(metrics["weightKg"]) / (ht_m * ht_m), 10, 80)
-            if bmi is not None:
-                metrics["bmi"] = round(bmi, 2)
+    else:
+        wt_match = re.search(r"(?:weight|\bwt\b)\s*[:=\-]?\s*(\d{2,3}(?:\.\d+)?)\s*kg", lower_text)
+        ht_match = re.search(r"(?:height|\bht\b)\s*[:=\-]?\s*(\d{3}(?:\.\d+)?)\s*cm", lower_text)
+        if wt_match and ht_match:
+            wt = float(wt_match.group(1))
+            ht_m = float(ht_match.group(1)) / 100.0
+            if ht_m > 0.5:
+                bmi = _bounded_float(wt / (ht_m * ht_m), 10, 80)
+                if bmi is not None:
+                    metrics["bmi"] = bmi
 
     # Map totalCholesterol -> cholesterol for backward compatibility
     if "totalCholesterol" in metrics and "cholesterol" not in metrics:
         metrics["cholesterol"] = metrics["totalCholesterol"]
 
     # 4. Age & Gender
-    age_match = re.search(r"\bage\s*/\s*sex\s*[:=\-]?\s*(\d{1,3})\s*(?:yrs?|years?)?", lower_text)
-    if not age_match:
-        age_match = re.search(r"\bage(?:\s+at\s+[a-z]+\s+\d{4})?\b\s*[:=\-]?\s*(\d{1,3})\s*(?:yrs?|years?)?", lower_text)
+    age_match = re.search(r"\bage\b\s*[:=\-]?\s*(\d{1,3})\s*(?:yrs?|years?)?", lower_text)
     if not age_match:
         age_match = re.search(r"\b(\d{1,2})\s*(?:yrs|years\s*old)\b", lower_text)
     if age_match:
@@ -785,12 +740,12 @@ def extract_clinical_metrics_from_text(text: str) -> Dict[str, Any]:
     ):
         metrics["smoking"] = True
     elif re.search(r"(?:smoking|smoker)\s*[:=\-]?\s*(?:no|false|negative|non-smoker)", lower_text) or re.search(
-        r"\b(?:non[\-\s]?smoker|never\s+smoker)\b", lower_text
+        r"\bnon[\-\s]?smoker\b", lower_text
     ):
         metrics["smoking"] = False
 
     if re.search(
-        r"family\s*history\s*[:=\-]?\s*(?:yes|true|positive)|family\s*history\s*(?:of\s*|father\s*:\s*|mother\s*:\s*|parent\s*:\s*)?(?:type\s*2\s*diabetes|diabetes|hypertension|heart|cardiac)",
+        r"family\s*history\s*[:=\-]?\s*(?:yes|true|positive)|family\s*history\s*of\s*(?:diabetes|hypertension|heart|cardiac)",
         lower_text,
     ):
         metrics["familyHistory"] = True
@@ -1091,8 +1046,8 @@ def extract_from_uploaded_files(
             if c not in all_conds:
                 all_conds.append(c)
 
-    resolved_age = patient_context.get("age") if patient_context.get("age") is not None else merged_metrics.get("age")
-    resolved_gender = patient_context.get("gender") or merged_metrics.get("gender") or None
+    resolved_age = patient_context.get("age") or merged_metrics.get("age")
+    resolved_gender = patient_context.get("gender") or merged_metrics.get("gender") or "other"
 
     extracted_fields = [
         k
@@ -1101,20 +1056,20 @@ def extract_from_uploaded_files(
     ]
     missing_fields = [
         k
-        for k in ("age", "bmi", "systolicBp", "diastolicBp", "fastingBloodSugar", "cholesterol")
-        if merged_metrics.get(k) is None and (k != "age" or resolved_age is None)
+        for k in ("bmi", "systolicBp", "diastolicBp", "fastingBloodSugar", "cholesterol")
+        if k not in merged_metrics
     ]
 
     final_metrics: Dict[str, Any] = {
-        "age": int(resolved_age) if resolved_age is not None else None,
+        "age": int(resolved_age) if resolved_age is not None else 40,
         "gender": resolved_gender,
-        "bmi": merged_metrics.get("bmi"),
-        "systolicBp": merged_metrics.get("systolicBp"),
-        "diastolicBp": merged_metrics.get("diastolicBp"),
-        "fastingBloodSugar": merged_metrics.get("fastingBloodSugar"),
-        "cholesterol": merged_metrics.get("cholesterol", merged_metrics.get("totalCholesterol")),
-        "smoking": merged_metrics.get("smoking") if isinstance(merged_metrics.get("smoking"), bool) else None,
-        "familyHistory": merged_metrics.get("familyHistory") if isinstance(merged_metrics.get("familyHistory"), bool) else None,
+        "bmi": merged_metrics.get("bmi", 24.5),
+        "systolicBp": merged_metrics.get("systolicBp", 120.0),
+        "diastolicBp": merged_metrics.get("diastolicBp", 80.0),
+        "fastingBloodSugar": merged_metrics.get("fastingBloodSugar", 95.0),
+        "cholesterol": merged_metrics.get("cholesterol", merged_metrics.get("totalCholesterol", 185.0)),
+        "smoking": bool(merged_metrics.get("smoking", False)),
+        "familyHistory": bool(merged_metrics.get("familyHistory", False)),
         "allergies": patient_context.get("allergies") or [],
         "chronicConditions": list(dict.fromkeys(list(patient_context.get("chronicConditions") or []) + all_conds)),
         "detectedMedications": all_meds,
@@ -1133,278 +1088,4 @@ def extract_from_uploaded_files(
             "summary": " ".join(d["summary"] for d in parsed_docs)[:500],
             "extractionSource": parsed_docs[0]["extractionSource"] if parsed_docs else "deterministic-parser",
         },
-    }
-
-
-def _is_packet_cover_page(text: str) -> bool:
-    lower = text.lower()
-    has_index = bool(re.search(r"\bdocument\s+index\b|\bpacket\s+\d+\b", lower))
-    has_identity = bool(re.search(r"\bpatient\s+identity\b", lower))
-    has_explicit_doc_header = bool(re.search(r"\bdocument\s+\d+\s*[–\-:]", lower))
-    return (has_index or has_identity) and not has_explicit_doc_header
-
-
-def _has_document_boundary_header(text: str) -> bool:
-    if re.search(r"\bDOCUMENT\s+\d+\s*[–\-:]", text, re.IGNORECASE):
-        return True
-    if re.search(r"\bDocument\s+type\s*[:=\-]?\s*(?:Laboratory|Prescription|Consultation|Discharge|ECG|Imaging)", text, re.IGNORECASE):
-        return True
-    return False
-
-
-def _extract_patient_identity(text: str) -> Dict[str, Any]:
-    parsed = extract_clinical_metrics_from_text(text)
-    metrics = parsed["metrics"]
-    identity: Dict[str, Any] = {}
-
-    name_match = re.search(
-        r"(?:^|\n)\s*(?:Patient\s+name|Name)\s*[:=\-]?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})(?:\s+Patient\s+ID|\s*\n|$)",
-        text,
-    )
-    if not name_match:
-        name_match = re.search(
-            r"\bPatient\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\s*(?:\(FICTIONAL\)|Patient\s+ID)",
-            text,
-        )
-    if name_match:
-        identity["name"] = name_match.group(1).strip()
-
-    pid_match = re.search(r"Patient\s+ID\b\s*[:=\-]?\s*([A-Z0-9\-]{3,32})", text)
-    if pid_match:
-        identity["externalPatientId"] = pid_match.group(1).strip()
-
-    dob_match = re.search(r"Date\s+of\s+birth\s*[:=\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{4}-\d{2}-\d{2})", text, re.IGNORECASE)
-    if dob_match:
-        raw_dob = dob_match.group(1).strip()
-        for fmt in ("%d %b %Y", "%d %B %Y", "%Y-%m-%d"):
-            try:
-                identity["dateOfBirth"] = datetime.strptime(raw_dob, fmt).strftime("%Y-%m-%d")
-                break
-            except ValueError:
-                continue
-
-    for key in ("age", "gender", "heightCm", "weightKg", "bmi", "smoking", "familyHistory"):
-        if key in metrics:
-            identity[key] = metrics[key]
-    if parsed["detectedConditions"]:
-        identity["knownConditions"] = parsed["detectedConditions"]
-    return identity
-
-
-def _build_subdocument_from_text(
-    filename: str,
-    mime_type: str,
-    size_bytes: int,
-    checksum: str,
-    extracted_text: str,
-    page_start: Optional[int] = None,
-    page_end: Optional[int] = None,
-    inline_parts: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    doc_meta_fields = _parse_document_metadata_fields(extracted_text, filename)
-    regex_parsed = extract_clinical_metrics_from_text(extracted_text)
-    gemini_parsed = _call_gemini_document_extractor(
-        inline_parts=inline_parts or [],
-        text_snippets=[extracted_text] if extracted_text.strip() else [],
-    )
-
-    metrics = dict(regex_parsed["metrics"])
-    observations = list(regex_parsed["observations"])
-    if page_start is not None:
-        for obs in observations:
-            obs["sourcePage"] = page_start
-
-    detailed_meds = list(regex_parsed["detailedMedications"])
-    detected_medications = list(regex_parsed["detectedMedications"])
-    detected_conditions = list(regex_parsed["detectedConditions"])
-    summary = ""
-
-    if gemini_parsed:
-        if not doc_meta_fields["documentDate"] and isinstance(gemini_parsed.get("documentDate"), str):
-            doc_meta_fields["documentDate"] = gemini_parsed["documentDate"][:10]
-        if not doc_meta_fields["hospitalOrLabName"] and isinstance(gemini_parsed.get("hospitalOrLabName"), str):
-            doc_meta_fields["hospitalOrLabName"] = gemini_parsed["hospitalOrLabName"].strip()[:80]
-        if not doc_meta_fields["prescribingDoctor"] and isinstance(gemini_parsed.get("prescribingDoctor"), str):
-            doc_meta_fields["prescribingDoctor"] = gemini_parsed["prescribingDoctor"].strip()[:60]
-
-        for key, spec in LAB_PARAMETER_SPECS.items():
-            if key not in metrics:
-                val = _bounded_float(gemini_parsed.get(key), spec["min"], spec["max"])
-                if val is not None:
-                    metrics[key] = val
-                    obs_entry = {
-                        "parameterKey": key,
-                        "parameterName": spec["name"],
-                        "category": spec["category"],
-                        "value": val,
-                        "unit": spec["unit"],
-                        "normalizedValue": val,
-                        "normalizedUnit": spec["unit"],
-                        "referenceRangeText": f"{spec.get('refMin', '')} - {spec.get('refMax', '')} {spec['unit']}".strip(),
-                        "referenceMin": spec.get("refMin"),
-                        "referenceMax": spec.get("refMax"),
-                        "status": classify_observation_status(val, spec),
-                        "confidence": 0.78,
-                    }
-                    if page_start is not None:
-                        obs_entry["sourcePage"] = page_start
-                    observations.append(obs_entry)
-
-        for med in gemini_parsed.get("detectedMedications") or []:
-            if isinstance(med, str) and med.strip() and med.strip() not in detected_medications:
-                detected_medications.append(med.strip())
-                detailed_meds.append(
-                    {
-                        "name": med.strip(),
-                        "genericName": "",
-                        "strength": "",
-                        "dosage": "",
-                        "route": "Oral",
-                        "frequency": "",
-                        "duration": "",
-                        "instructions": "",
-                    }
-                )
-
-        for cond in gemini_parsed.get("detectedConditions") or []:
-            if isinstance(cond, str) and cond.strip() and cond.strip() not in detected_conditions:
-                detected_conditions.append(cond.strip())
-
-        if isinstance(gemini_parsed.get("summary"), str):
-            summary = gemini_parsed["summary"].strip()
-
-    if not summary:
-        summary_parts = []
-        if doc_meta_fields["hospitalOrLabName"]:
-            summary_parts.append(f"Source: {doc_meta_fields['hospitalOrLabName']}")
-        if observations:
-            summary_parts.append(f"Extracted {len(observations)} clinical parameter(s)")
-        if detailed_meds:
-            summary_parts.append(f"Medications: {', '.join(m['name'] for m in detailed_meds[:5])}")
-        if detected_conditions:
-            summary_parts.append(f"Conditions: {', '.join(detected_conditions[:4])}")
-        summary = ". ".join(summary_parts) + "." if summary_parts else "Document parsed."
-
-    needs_manual_verification = len(observations) == 0 and len(detailed_meds) == 0 and doc_meta_fields["documentCategory"] != "consultation_note"
-    page_range = (
-        f"p.{page_start}" if page_start is not None and (page_end is None or page_end == page_start)
-        else (f"p.{page_start}-{page_end}" if page_start is not None else "")
-    )
-
-    return {
-        "fileName": filename,
-        "mimeType": mime_type,
-        "sizeBytes": size_bytes,
-        "checksumSha256": checksum,
-        "documentCategory": doc_meta_fields["documentCategory"],
-        "documentDate": doc_meta_fields["documentDate"],
-        "hospitalOrLabName": doc_meta_fields["hospitalOrLabName"],
-        "prescribingDoctor": doc_meta_fields["prescribingDoctor"],
-        "pageRange": page_range,
-        "sourcePageStart": page_start,
-        "sourcePageEnd": page_end,
-        "rawTextPreview": extracted_text[:4000],
-        "metrics": metrics,
-        "observations": observations,
-        "medications": detailed_meds,
-        "detectedConditions": detected_conditions,
-        "summary": summary[:500],
-        "extractionSource": "gemini-vision" if gemini_parsed else "deterministic-parser",
-        "verificationStatus": "requires_manual_verification" if needs_manual_verification else "extracted",
-    }
-
-
-def extract_document_packet(
-    filename: str,
-    content_type: str,
-    data: bytes,
-    patient_context: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """
-    Extract one or multiple chronological medical subdocuments from an uploaded file.
-    Detects PDF packet document boundaries (headings, document dates, types) rather
-    than merging unrelated reports or blindly splitting 1-page-per-document.
-    """
-    ext = _infer_extension(filename, content_type)
-    mime_type = _infer_mime_type(ext, content_type)
-    file_checksum = hashlib.sha256(data).hexdigest()
-
-    if ext not in PDF_EXTENSIONS:
-        single = extract_single_document(filename, content_type, data, patient_context)
-        identity = _extract_patient_identity(single.get("rawTextPreview", ""))
-        return {
-            "isMultiDocumentPacket": False,
-            "packetChecksumSha256": file_checksum,
-            "patientIdentity": identity,
-            "documentCount": 1,
-            "documents": [single],
-        }
-
-    pages = _extract_pdf_pages(data)
-    non_empty_pages = [(idx, txt) for idx, txt in pages if txt.strip()]
-    if not non_empty_pages:
-        single = extract_single_document(filename, content_type, data, patient_context)
-        return {
-            "isMultiDocumentPacket": False,
-            "packetChecksumSha256": file_checksum,
-            "patientIdentity": {},
-            "documentCount": 1,
-            "documents": [single],
-        }
-
-    patient_identity: Dict[str, Any] = {}
-    groups: List[List[Tuple[int, str]]] = []
-    current_group: List[Tuple[int, str]] = []
-
-    for page_num, page_text in non_empty_pages:
-        if _is_packet_cover_page(page_text) and not current_group:
-            patient_identity.update(_extract_patient_identity(page_text))
-            continue
-        if _has_document_boundary_header(page_text):
-            if current_group:
-                groups.append(current_group)
-            current_group = [(page_num, page_text)]
-        else:
-            current_group.append((page_num, page_text))
-
-    if current_group:
-        groups.append(current_group)
-
-    if not groups:
-        groups = [non_empty_pages]
-
-    subdocs: List[Dict[str, Any]] = []
-    for idx, grp in enumerate(groups, start=1):
-        combined_text = "\n".join(f"[Page {p}]\n{t}" for p, t in grp)
-        page_start = grp[0][0]
-        page_end = grp[-1][0]
-        sub_checksum = (
-            file_checksum
-            if len(groups) == 1
-            else hashlib.sha256(f"{file_checksum}:subdoc:{idx}:{page_start}-{page_end}".encode("utf-8")).hexdigest()
-        )
-        sub_name = filename if len(groups) == 1 else f"{filename} (Doc {idx}, p.{page_start}" + (f"-{page_end})" if page_end != page_start else ")")
-        subdoc = _build_subdocument_from_text(
-            filename=sub_name,
-            mime_type=mime_type,
-            size_bytes=len(data),
-            checksum=sub_checksum,
-            extracted_text=combined_text,
-            page_start=page_start,
-            page_end=page_end,
-        )
-        subdocs.append(subdoc)
-
-        # Merge identity fields observed on subdocuments if missing from cover
-        sub_id = _extract_patient_identity(combined_text)
-        for k, v in sub_id.items():
-            if k not in patient_identity and v is not None:
-                patient_identity[k] = v
-
-    return {
-        "isMultiDocumentPacket": len(subdocs) > 1,
-        "packetChecksumSha256": file_checksum,
-        "patientIdentity": patient_identity,
-        "documentCount": len(subdocs),
-        "documents": subdocs,
     }

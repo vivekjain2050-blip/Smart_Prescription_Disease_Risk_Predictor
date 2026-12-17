@@ -1,4 +1,3 @@
-const crypto = require('crypto');
 const mongoose = require('mongoose');
 const RiskAssessment = require('../models/RiskAssessment');
 const { ACCOUNT_CASCADE_CLEANUP_HANDLERS } = require('./authController');
@@ -115,31 +114,6 @@ const createRiskAssessment = async (req, res) => {
         : []
     };
 
-    const inputSignatureHash = crypto
-      .createHash('sha256')
-      .update(JSON.stringify({ source: 'manual', mlPayload }))
-      .digest('hex');
-
-    const canQueryExisting =
-      mongoose.connection?.readyState === 1 ||
-      RiskAssessment.findOne !== mongoose.Model.findOne;
-
-    if (canQueryExisting) {
-      const existing = await RiskAssessment.findOne({
-        accountOwnerId,
-        patientProfileId: patientProfile._id,
-        inputSignatureHash
-      });
-      if (existing) {
-        return res.status(200).json({
-          success: true,
-          deduplicated: true,
-          message: 'Identical clinical inputs already assessed; returning existing assessment.',
-          data: existing
-        });
-      }
-    }
-
     const prediction = await mlServiceClient.predictDiseaseRisk(mlPayload);
 
     const savedAssessment = await RiskAssessment.create({
@@ -147,7 +121,6 @@ const createRiskAssessment = async (req, res) => {
       patientProfileId: patientProfile._id,
       assessmentDate: new Date(),
       assessmentSource: 'manual',
-      inputSignatureHash,
       inputMetrics: {
         age: resolvedAge,
         gender: resolvedGender,
@@ -244,20 +217,20 @@ const analyzeDocumentRisk = async (req, res) => {
       assessmentDate: new Date(),
       assessmentSource: 'document_upload',
       inputMetrics: {
-        age: metrics.age ?? resolvedAge ?? null,
+        age: Number(metrics.age ?? resolvedAge ?? 40),
         gender: ['male', 'female', 'other'].includes(metrics.gender)
           ? metrics.gender
           : resolvedGender,
-        bmi: metrics.bmi ?? null,
-        systolicBp: metrics.systolicBp ?? null,
-        diastolicBp: metrics.diastolicBp ?? null,
-        fastingBloodSugar: metrics.fastingBloodSugar ?? null,
-        cholesterol: metrics.cholesterol ?? null,
-        smoking: typeof metrics.smoking === 'boolean' ? metrics.smoking : null,
-        familyHistory: typeof metrics.familyHistory === 'boolean' ? metrics.familyHistory : null
+        bmi: Number(metrics.bmi ?? 24.5),
+        systolicBp: Number(metrics.systolicBp ?? 120),
+        diastolicBp: Number(metrics.diastolicBp ?? 80),
+        fastingBloodSugar: Number(metrics.fastingBloodSugar ?? 95),
+        cholesterol: Number(metrics.cholesterol ?? 185),
+        smoking: Boolean(metrics.smoking),
+        familyHistory: Boolean(metrics.familyHistory)
       },
       predictedDisease: prediction.disease,
-      riskScore: prediction.riskScore ?? null,
+      riskScore: prediction.riskScore,
       riskCategory: prediction.riskCategory,
       predictionSource: prediction.predictionSource,
       documentMetadata: {

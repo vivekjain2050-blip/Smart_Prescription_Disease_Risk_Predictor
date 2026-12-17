@@ -121,26 +121,6 @@ const medicalDocumentSchema = new mongoose.Schema(
       trim: true,
       default: ''
     },
-    packetGroupId: {
-      type: String,
-      trim: true,
-      default: '',
-      maxlength: 64
-    },
-    pageRange: {
-      type: String,
-      trim: true,
-      default: '',
-      maxlength: 32
-    },
-    sourcePageStart: {
-      type: Number,
-      default: null
-    },
-    sourcePageEnd: {
-      type: Number,
-      default: null
-    },
     extractedSummary: {
       type: String,
       trim: true,

@@ -158,40 +158,10 @@ const buildPatientFiveYearState = async ({ accountOwnerId, patientProfile }) => 
     return entry.normalizedValue;
   };
 
-  const extractedWeight = extractValAndProv('weightKg');
-  const resolvedWeightKg = extractedWeight ?? (patientProfile.weightKg ?? null);
-  const resolvedHeightCm = patientProfile.heightCm ?? extractValAndProv('heightCm') ?? null;
-
-  let resolvedBmi = extractValAndProv('bmi');
-  if (resolvedBmi === null && resolvedHeightCm && resolvedWeightKg && resolvedHeightCm > 50) {
-    const hMeters = resolvedHeightCm / 100;
-    resolvedBmi = Math.round((resolvedWeightKg / (hMeters * hMeters)) * 100) / 100;
-    provenance.bmi = {
-      unit: 'kg/m2',
-      observedAt: provenance.weightKg?.observedAt || patientProfile.updatedAt || null,
-      source: 'Calculated from verified height & weight'
-    };
-  }
-
-  const smokingVal =
-    patientProfile.smokingStatus === 'current'
-      ? true
-      : patientProfile.smokingStatus === 'never' || patientProfile.smokingStatus === 'former'
-        ? false
-        : null;
-
-  const bpObsCount = obsList.filter((o) => o.parameterKey === 'systolicBp').length;
-
   return {
     age: resolvedAge,
     gender: patientProfile.gender || null,
-    heightCm: resolvedHeightCm,
-    weightKg: resolvedWeightKg,
-    bmi: resolvedBmi,
-    smoking: smokingVal,
-    smokingStatus: patientProfile.smokingStatus || 'unknown',
-    familyHistory: patientProfile.familyHistory || null,
-    bpReadingCount: bpObsCount,
+    bmi: extractValAndProv('bmi'),
     hba1c: extractValAndProv('hba1c'),
     fastingBloodSugar: extractValAndProv('fastingBloodSugar'),
     systolicBp: extractValAndProv('systolicBp'),
@@ -318,55 +288,21 @@ const uploadDocuments = async (req, res) => {
         continue;
       }
 
-      const packetResult = await mlServiceClient.extractDocumentPacket({ file, patientContext });
-      const subdocuments = Array.isArray(packetResult?.documents) && packetResult.documents.length > 0
-        ? packetResult.documents
-        : [packetResult];
+      const extracted = await mlServiceClient.extractSingleDocument({
+        file,
+        patientContext
+      });
 
-      // Enrich only unset PatientProfile fields from extracted patientIdentity (never overwrite verified fields)
-      const identity = packetResult?.patientIdentity || {};
-      let profileDirty = false;
-      if ((patientProfile.age === undefined || patientProfile.age === null) && typeof identity.age === 'number') {
-        patientProfile.age = identity.age;
-        profileDirty = true;
-      }
-      if ((!patientProfile.gender || patientProfile.gender === 'other') && (identity.gender === 'male' || identity.gender === 'female')) {
-        patientProfile.gender = identity.gender;
-        profileDirty = true;
-      }
-      if ((patientProfile.heightCm === undefined || patientProfile.heightCm === null) && typeof identity.heightCm === 'number') {
-        patientProfile.heightCm = identity.heightCm;
-        profileDirty = true;
-      }
-      if ((patientProfile.weightKg === undefined || patientProfile.weightKg === null) && typeof identity.weightKg === 'number') {
-        patientProfile.weightKg = identity.weightKg;
-        profileDirty = true;
-      }
-      if ((!patientProfile.smokingStatus || patientProfile.smokingStatus === 'unknown') && typeof identity.smoking === 'boolean') {
-        patientProfile.smokingStatus = identity.smoking ? 'current' : 'never';
-        profileDirty = true;
-      }
-      if (identity.familyHistory === true && (!patientProfile.familyHistory || patientProfile.familyHistory.diabetes === null)) {
-        patientProfile.familyHistory = {
-          ...(patientProfile.familyHistory || {}),
-          diabetes: true
-        };
-        profileDirty = true;
-      }
-      if (Array.isArray(identity.knownConditions) && identity.knownConditions.length > 0) {
-        const existingConds = Array.isArray(patientProfile.chronicConditions) ? patientProfile.chronicConditions : [];
-        const mergedConds = [...existingConds];
-        for (const c of identity.knownConditions) {
-          if (!mergedConds.includes(c) && mergedConds.length < 30) {
-            mergedConds.push(c);
-            profileDirty = true;
-          }
-        }
-        patientProfile.chronicConditions = mergedConds;
-      }
-      if (profileDirty && typeof patientProfile.save === 'function') {
-        await patientProfile.save();
-      }
+      const extractedDateObj = extracted.documentDate ? new Date(extracted.documentDate) : null;
+      const validExtractedDate =
+        extractedDateObj && !Number.isNaN(extractedDateObj.getTime()) ? extractedDateObj : null;
+
+      const finalDocDate = validUserDate || validExtractedDate || null;
+      const docDateSource = validUserDate
+        ? 'user_provided'
+        : validExtractedDate
+          ? 'extracted'
+          : 'unknown';
 
       const storagePath = persistUploadedFileToDisk(
         accountOwnerId,
@@ -375,170 +311,137 @@ const uploadDocuments = async (req, res) => {
         file.buffer
       );
 
-      for (const extracted of subdocuments) {
-        const subChecksum = extracted.checksumSha256 || checksumSha256;
-        const subDuplicate = existingByChecksum.get(subChecksum);
-        if (subDuplicate) {
-          results.push({
-            fileName: extracted.fileName || file.originalname,
-            duplicate: true,
-            duplicateOfDocumentId: subDuplicate._id,
-            message: `Duplicate document detected (matches '${subDuplicate.originalFileName}' uploaded earlier).`
-          });
-          continue;
-        }
+      const savedDoc = await MedicalDocument.create({
+        accountOwnerId,
+        patientProfileId: patientProfile._id,
+        category: req.body?.category || extracted.documentCategory || 'lab_report',
+        originalFileName: file.originalname,
+        mimeType: file.mimetype || extracted.mimeType || 'application/octet-stream',
+        sizeBytes: file.size || file.buffer?.length || 0,
+        checksumSha256,
+        hospitalOrLabName: userHospital || extracted.hospitalOrLabName || '',
+        prescribingDoctor: extracted.prescribingDoctor || '',
+        documentDate: finalDocDate,
+        documentDateSource: docDateSource,
+        uploadDate: new Date(),
+        extractionStatus:
+          extracted.verificationStatus === 'requires_manual_verification'
+            ? 'manual_verification_required'
+            : 'analysis_complete',
+        verificationStatus:
+          extracted.verificationStatus === 'requires_manual_verification'
+            ? 'requires_manual_verification'
+            : 'unverified',
+        extractionSource: extracted.extractionSource || 'deterministic-parser',
+        storagePath,
+        extractedSummary: extracted.summary || '',
+        detectedConditions: extracted.detectedConditions || [],
+        rawTextPreview: extracted.rawTextPreview || ''
+      });
 
-        const extractedDateObj = extracted.documentDate ? new Date(extracted.documentDate) : null;
-        const validExtractedDate =
-          extractedDateObj && !Number.isNaN(extractedDateObj.getTime()) ? extractedDateObj : null;
+      existingByChecksum.set(checksumSha256, savedDoc);
 
-        const finalDocDate = validUserDate || validExtractedDate || null;
-        const docDateSource = validUserDate
-          ? 'user_provided'
-          : validExtractedDate
-            ? 'extracted'
-            : 'unknown';
+      const observedAt = finalDocDate || savedDoc.uploadDate;
+      const observedDateEstimated = !finalDocDate;
 
-        const savedDoc = await MedicalDocument.create({
+      const createdObservations = [];
+      for (const obs of Array.isArray(extracted.observations) ? extracted.observations : []) {
+        // Detect conflicts: same parameterKey on same calendar day with differing normalizedValue
+        const dayStr = new Date(observedAt).toISOString().slice(0, 10);
+        const conflicting = (Array.isArray(existingObservations) ? existingObservations : []).find(
+          (prev) =>
+            prev.parameterKey === obs.parameterKey &&
+            new Date(prev.observedAt).toISOString().slice(0, 10) === dayStr &&
+            Math.abs(Number(prev.normalizedValue) - Number(obs.normalizedValue)) > 0.01
+        );
+
+        const obsDoc = await Observation.create({
           accountOwnerId,
           patientProfileId: patientProfile._id,
-          category: req.body?.category || extracted.documentCategory || 'lab_report',
-          originalFileName: extracted.fileName || file.originalname,
-          mimeType: file.mimetype || extracted.mimeType || 'application/octet-stream',
-          sizeBytes: file.size || file.buffer?.length || 0,
-          checksumSha256: subChecksum,
-          hospitalOrLabName: userHospital || extracted.hospitalOrLabName || '',
-          prescribingDoctor: extracted.prescribingDoctor || '',
-          documentDate: finalDocDate,
-          documentDateSource: docDateSource,
-          uploadDate: new Date(),
-          extractionStatus:
-            extracted.verificationStatus === 'requires_manual_verification'
-              ? 'manual_verification_required'
-              : 'analysis_complete',
-          verificationStatus:
-            extracted.verificationStatus === 'requires_manual_verification'
-              ? 'requires_manual_verification'
-              : 'unverified',
-          extractionSource: extracted.extractionSource || 'deterministic-parser',
-          storagePath,
-          packetGroupId: packetResult?.isMultiDocumentPacket ? checksumSha256 : '',
-          pageRange: extracted.pageRange || '',
-          sourcePageStart: extracted.sourcePageStart ?? null,
-          sourcePageEnd: extracted.sourcePageEnd ?? null,
-          extractedSummary: extracted.summary || '',
-          detectedConditions: extracted.detectedConditions || [],
-          rawTextPreview: extracted.rawTextPreview || ''
+          documentId: savedDoc._id,
+          parameterKey: obs.parameterKey,
+          parameterName: obs.parameterName,
+          category: obs.category || 'general',
+          value: obs.value,
+          unit: obs.unit,
+          normalizedValue: obs.normalizedValue,
+          normalizedUnit: obs.normalizedUnit,
+          referenceRangeText: obs.referenceRangeText || '',
+          referenceMin: obs.referenceMin ?? null,
+          referenceMax: obs.referenceMax ?? null,
+          status: obs.status || 'Requires manual verification',
+          observedAt,
+          observedDateEstimated,
+          sourceType: 'uploaded_report',
+          hospitalOrLabName: savedDoc.hospitalOrLabName,
+          confidence: obs.confidence ?? 0.9,
+          hasConflict: Boolean(conflicting),
+          conflictNote: conflicting
+            ? `Differs from ${conflicting.value} ${conflicting.unit} (${conflicting.hospitalOrLabName || 'earlier report'}) on ${dayStr}`
+            : ''
         });
-
-        existingByChecksum.set(subChecksum, savedDoc);
-
-        const observedAt = finalDocDate || savedDoc.uploadDate;
-        const observedDateEstimated = !finalDocDate;
-
-        const createdObservations = [];
-        for (const obs of Array.isArray(extracted.observations) ? extracted.observations : []) {
-          const dayStr = new Date(observedAt).toISOString().slice(0, 10);
-          const conflicting = (Array.isArray(existingObservations) ? existingObservations : []).find(
-            (prev) =>
-              prev.parameterKey === obs.parameterKey &&
-              new Date(prev.observedAt).toISOString().slice(0, 10) === dayStr &&
-              Math.abs(Number(prev.normalizedValue) - Number(obs.normalizedValue)) > 0.01
-          );
-
-          const obsDoc = await Observation.create({
-            accountOwnerId,
-            patientProfileId: patientProfile._id,
-            documentId: savedDoc._id,
-            parameterKey: obs.parameterKey,
-            parameterName: obs.parameterName,
-            category: obs.category || 'general',
-            value: obs.value,
-            unit: obs.unit,
-            normalizedValue: obs.normalizedValue,
-            normalizedUnit: obs.normalizedUnit,
-            referenceRangeText: obs.referenceRangeText || '',
-            referenceMin: obs.referenceMin ?? null,
-            referenceMax: obs.referenceMax ?? null,
-            status: obs.status || 'Requires manual verification',
-            observedAt,
-            observedDateEstimated,
-            sourceType: 'uploaded_report',
-            sourcePage: obs.sourcePage ?? extracted.sourcePageStart ?? null,
-            hospitalOrLabName: savedDoc.hospitalOrLabName,
-            confidence: obs.confidence ?? 0.9,
-            hasConflict: Boolean(conflicting),
-            conflictNote: conflicting
-              ? `Differs from ${conflicting.value} ${conflicting.unit} (${conflicting.hospitalOrLabName || 'earlier report'}) on ${dayStr}`
-              : ''
-          });
-          existingObservations.push(obsDoc);
-          createdObservations.push(obsDoc);
-        }
-
-        const createdMedications = [];
-        for (const med of Array.isArray(extracted.medications) ? extracted.medications : []) {
-          const priorSameMed = (Array.isArray(existingMeds) ? existingMeds : [])
-            .filter((m) => m.name.toLowerCase() === med.name.toLowerCase())
-            .sort((a, b) => new Date(b.prescribedDate) - new Date(a.prescribedDate))[0];
-
-          let changeType = 'new';
-          let status = 'active';
-          let reconciliationNote = '';
-          if (priorSameMed) {
-            const strengthChanged = priorSameMed.strength && med.strength && priorSameMed.strength.toLowerCase() !== med.strength.toLowerCase();
-            const dosageChanged = priorSameMed.dosage && med.dosage && priorSameMed.dosage !== med.dosage;
-            if (strengthChanged || dosageChanged) {
-              changeType = 'dosage_changed';
-              status = 'needs_clarification';
-              const prevDesc = priorSameMed.strength || priorSameMed.dosage;
-              const nextDesc = med.strength || med.dosage;
-              reconciliationNote = `Regimen changed from ${prevDesc} to ${nextDesc}; confirm active regimen with clinician.`;
-            } else {
-              changeType = 'continued';
-            }
-          }
-
-          const missingDetails = [];
-          if (!med.dosage && !med.strength) missingDetails.push('dosage');
-          if (!med.frequency) missingDetails.push('frequency');
-          if (missingDetails.length > 0 && status === 'active') {
-            status = 'needs_clarification';
-          }
-
-          const medDoc = await MedicationRecord.create({
-            accountOwnerId,
-            patientProfileId: patientProfile._id,
-            documentId: savedDoc._id,
-            name: med.name,
-            genericName: med.genericName || '',
-            strength: med.strength || '',
-            dosage: med.dosage || '',
-            route: med.route || 'Oral',
-            frequency: med.frequency || '',
-            duration: med.duration || '',
-            prescribedDate: observedAt,
-            prescribingDoctor: savedDoc.prescribingDoctor,
-            hospitalOrLabName: savedDoc.hospitalOrLabName,
-            associatedCondition: (extracted.detectedConditions || [])[0] || '',
-            instructions: med.instructions || '',
-            status,
-            changeType,
-            missingDetails,
-            reconciliationNote
-          });
-          existingMeds.push(medDoc);
-          createdMedications.push(medDoc);
-        }
-
-        results.push({
-          fileName: extracted.fileName || file.originalname,
-          duplicate: false,
-          document: savedDoc,
-          observationsCount: createdObservations.length,
-          medicationsCount: createdMedications.length
-        });
+        existingObservations.push(obsDoc);
+        createdObservations.push(obsDoc);
       }
+
+      const createdMedications = [];
+      for (const med of Array.isArray(extracted.medications) ? extracted.medications : []) {
+        const priorSameMed = (Array.isArray(existingMeds) ? existingMeds : [])
+          .filter((m) => m.name.toLowerCase() === med.name.toLowerCase())
+          .sort((a, b) => new Date(b.prescribedDate) - new Date(a.prescribedDate))[0];
+
+        let changeType = 'new';
+        let status = 'active';
+        let reconciliationNote = '';
+        if (priorSameMed) {
+          if (priorSameMed.dosage && med.dosage && priorSameMed.dosage !== med.dosage) {
+            changeType = 'dosage_changed';
+            status = 'needs_clarification';
+            reconciliationNote = `Dosage changed from ${priorSameMed.dosage} to ${med.dosage}; confirm active regimen with clinician.`;
+          } else {
+            changeType = 'continued';
+          }
+        }
+
+        const missingDetails = [];
+        if (!med.dosage) missingDetails.push('dosage');
+        if (!med.frequency) missingDetails.push('frequency');
+        if (missingDetails.length > 0 && status === 'active') {
+          status = 'needs_clarification';
+        }
+
+        const medDoc = await MedicationRecord.create({
+          accountOwnerId,
+          patientProfileId: patientProfile._id,
+          documentId: savedDoc._id,
+          name: med.name,
+          genericName: med.genericName || '',
+          strength: med.strength || '',
+          dosage: med.dosage || '',
+          route: med.route || 'Oral',
+          frequency: med.frequency || '',
+          duration: med.duration || '',
+          prescribedDate: observedAt,
+          prescribingDoctor: savedDoc.prescribingDoctor,
+          hospitalOrLabName: savedDoc.hospitalOrLabName,
+          associatedCondition: (extracted.detectedConditions || [])[0] || '',
+          instructions: med.instructions || '',
+          status,
+          changeType,
+          missingDetails,
+          reconciliationNote
+        });
+        existingMeds.push(medDoc);
+        createdMedications.push(medDoc);
+      }
+
+      results.push({
+        fileName: file.originalname,
+        duplicate: false,
+        document: savedDoc,
+        observationsCount: createdObservations.length,
+        medicationsCount: createdMedications.length
+      });
     }
 
     // Re-evaluate 5-year annual risk and dynamic roadmap after ingesting documents
@@ -842,20 +745,6 @@ const evaluateFiveYearRiskForPatient = async (req, res) => {
     }).sort({ evaluatedAt: -1 });
 
     const state = await buildPatientFiveYearState({ accountOwnerId, patientProfile });
-    const inputSignatureHash = crypto
-      .createHash('sha256')
-      .update(JSON.stringify({ ...state, modelVersion: '2.0.0' }))
-      .digest('hex');
-
-    if (previousFiveYear && previousFiveYear.inputSignatureHash === inputSignatureHash) {
-      return res.status(200).json({
-        success: true,
-        deduplicated: true,
-        message: 'No new clinical inputs since last evaluation; returning existing 5-year progression report.',
-        data: { report: previousFiveYear }
-      });
-    }
-
     const evaluated = await mlServiceClient.evaluateFiveYearRisk(state);
     const comparisonWithPrevious = computePredictionComparison(
       previousFiveYear,
@@ -870,8 +759,7 @@ const evaluateFiveYearRiskForPatient = async (req, res) => {
       disclaimer: evaluated.disclaimer || '',
       aiExplanation: evaluated.aiExplanation || null,
       assessments: evaluated.assessments || [],
-      comparisonWithPrevious,
-      inputSignatureHash
+      comparisonWithPrevious
     });
 
     await rebuildPatientRoadmap({
