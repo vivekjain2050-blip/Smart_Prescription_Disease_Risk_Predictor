@@ -5,17 +5,24 @@ import {
   AlertCircle,
   CalendarCheck,
   CheckCircle2,
+  FileText,
   FlaskConical,
   HeartPulse,
+  Image as ImageIcon,
+  Pill,
   RefreshCw,
   Sparkles,
   Trash2,
-  Users
+  UploadCloud,
+  Users,
+  X
 } from 'lucide-react';
 import {
   ResponsiveContainer,
   AreaChart,
   Area,
+  LineChart,
+  Line,
   XAxis,
   YAxis,
   Tooltip,
@@ -23,6 +30,23 @@ import {
 } from 'recharts';
 import { usePatient } from '../services/PatientContext';
 import { riskAssessmentService } from '../services/riskAssessmentService';
+import { documentService } from '../services/documentService';
+
+const ALLOWED_FILE_EXTENSIONS = new Set([
+  'pdf',
+  'doc',
+  'docx',
+  'txt',
+  'csv',
+  'md',
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'bmp'
+]);
+const MAX_UPLOAD_FILES = 5;
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const formatRelationship = (relationship) => {
   if (!relationship || typeof relationship !== 'string') return 'Other';
@@ -50,6 +74,20 @@ const getRiskBadgeStyle = (category) => {
     return 'bg-amber-50 text-amber-800 border-amber-200';
   }
   return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+};
+
+const formatFileSize = (bytes) => {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const getFileKindInfo = (filename = '') => {
+  const ext = filename.split('.').pop()?.toLowerCase() || '';
+  if (['jpg', 'jpeg', 'png', 'webp', 'bmp'].includes(ext)) {
+    return { label: ext.toUpperCase(), isImage: true };
+  }
+  return { label: ext ? ext.toUpperCase() : 'FILE', isImage: false };
 };
 
 const INITIAL_METRICS = {
@@ -112,16 +150,23 @@ const RiskAssessment = () => {
     refreshPatients
   } = usePatient() || {};
 
+  const [inputMode, setInputMode] = useState('upload'); // 'upload' | 'manual'
+  const [selectedFiles, setSelectedFiles] = useState([]);
+  const [isDragging, setIsDragging] = useState(false);
+
   const [formData, setFormData] = useState(INITIAL_METRICS);
   const [fieldErrors, setFieldErrors] = useState({});
   const [assessments, setAssessments] = useState([]);
   const [activeAssessment, setActiveAssessment] = useState(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [historyError, setHistoryError] = useState('');
+  const [fiveYearReport, setFiveYearReport] = useState(null);
+  const [isEvaluatingFiveYear, setIsEvaluatingFiveYear] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitSuccess, setSubmitSuccess] = useState('');
 
+  const fileInputRef = useRef(null);
   const isMountedRef = useRef(true);
   const activeRequestRef = useRef({ requestId: 0, patientId: null, controller: null });
 
@@ -210,6 +255,7 @@ const RiskAssessment = () => {
 
   useEffect(() => {
     setFormData(INITIAL_METRICS);
+    setSelectedFiles([]);
     setFieldErrors({});
     setSubmitError('');
     setSubmitSuccess('');
@@ -227,7 +273,161 @@ const RiskAssessment = () => {
     }
 
     fetchAssessments(selectedPatientId);
+    if (typeof documentService?.getFiveYearRisk === 'function') {
+      documentService
+        .getFiveYearRisk(selectedPatientId)
+        .then((res) => {
+          if (isMountedRef.current && res?.success) {
+            setFiveYearReport(res.data?.report || null);
+          }
+        })
+        .catch(() => {});
+    }
   }, [patientLoading, selectedPatientId, fetchAssessments]);
+
+  const handleEvaluateFiveYear = async () => {
+    if (!selectedPatientId || isEvaluatingFiveYear) return;
+    setIsEvaluatingFiveYear(true);
+    try {
+      const res = await documentService.evaluateFiveYearRisk(selectedPatientId);
+      if (res?.success && res?.data?.report) {
+        setFiveYearReport(res.data.report);
+      }
+    } catch (err) {
+      setSubmitError(err?.response?.data?.message || 'Unable to evaluate 5-year disease progression.');
+    } finally {
+      setIsEvaluatingFiveYear(false);
+    }
+  };
+
+  const addCandidateFiles = (incomingFileList) => {
+    const incoming = Array.from(incomingFileList || []);
+    if (incoming.length === 0) return;
+
+    setSubmitError('');
+    setSubmitSuccess('');
+
+    const validAdditions = [];
+    for (const file of incoming) {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      if (!ALLOWED_FILE_EXTENSIONS.has(ext)) {
+        setSubmitError(
+          `Unsupported file '${file.name}'. Allowed: PDF, DOCX, DOC, JPEG, PNG, WEBP, TXT.`
+        );
+        return;
+      }
+      if (file.size === 0) {
+        setSubmitError(`File '${file.name}' is empty.`);
+        return;
+      }
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        setSubmitError(`File '${file.name}' exceeds the 10 MB limit.`);
+        return;
+      }
+      validAdditions.push(file);
+    }
+
+    setSelectedFiles((prev) => {
+      const combined = [...prev];
+      for (const file of validAdditions) {
+        const duplicate = combined.some(
+          (existing) => existing.name === file.name && existing.size === file.size
+        );
+        if (!duplicate) {
+          combined.push(file);
+        }
+      }
+      if (combined.length > MAX_UPLOAD_FILES) {
+        setSubmitError(`You can upload up to ${MAX_UPLOAD_FILES} files per analysis.`);
+        return combined.slice(0, MAX_UPLOAD_FILES);
+      }
+      return combined;
+    });
+  };
+
+  const handleDragEnter = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (e.dataTransfer?.files?.length) {
+      addCandidateFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleFileInputChange = (e) => {
+    if (e.target.files?.length) {
+      addCandidateFiles(e.target.files);
+    }
+    e.target.value = '';
+  };
+
+  const handleRemoveFile = (indexToRemove) => {
+    setSelectedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+    setSubmitError('');
+  };
+
+  const handleAnalyzeDocuments = async (e) => {
+    e.preventDefault();
+    if (isSubmitting || !selectedPatientId) return;
+
+    if (selectedFiles.length === 0) {
+      setSubmitError('Please drag and drop or browse at least one diagnosis report or prescription.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setSubmitError('');
+    setSubmitSuccess('');
+
+    try {
+      const res = await riskAssessmentService.analyzeDocument({
+        patientProfileId: selectedPatientId,
+        files: selectedFiles
+      });
+
+      if (res?.success && res?.data) {
+        const created = res.data;
+        setAssessments((prev) => [created, ...prev]);
+        setActiveAssessment(created);
+        setSelectedFiles([]);
+        const scoreSummary =
+          created.riskScore !== null && created.riskScore !== undefined
+            ? `${created.riskCategory} Risk · ${created.riskScore}%`
+            : created.riskCategory;
+        setSubmitSuccess(
+          `Report analyzed for ${selectedPatient?.name || 'patient'} (${scoreSummary}).`
+        );
+      } else {
+        setSubmitError('Unexpected response while analyzing the uploaded report.');
+      }
+    } catch (err) {
+      setSubmitError(
+        err?.response?.data?.message ||
+          'Unable to analyze the uploaded document(s). Please check the file format and try again.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -242,7 +442,7 @@ const RiskAssessment = () => {
     if (submitSuccess) setSubmitSuccess('');
   };
 
-  const handleSubmit = async (e) => {
+  const handleManualSubmit = async (e) => {
     e.preventDefault();
     if (isSubmitting || !selectedPatientId) return;
 
@@ -281,8 +481,12 @@ const RiskAssessment = () => {
         const created = res.data;
         setAssessments((prev) => [created, ...prev]);
         setActiveAssessment(created);
+        const scoreSummary =
+          created.riskScore !== null && created.riskScore !== undefined
+            ? `${created.riskCategory} Risk · ${created.riskScore}%`
+            : created.riskCategory;
         setSubmitSuccess(
-          `Risk assessment generated for ${selectedPatient?.name || 'patient'} (${created.riskCategory} Risk · ${created.riskScore}%).`
+          `Risk assessment generated for ${selectedPatient?.name || 'patient'} (${scoreSummary}).`
         );
       } else {
         setSubmitError('Unexpected response while saving the risk assessment.');
@@ -373,8 +577,9 @@ const RiskAssessment = () => {
   }
 
   const trendData = [...assessments]
-    .slice(0, 10)
-    .reverse()
+    .filter((item) => typeof item.riskScore === 'number' && Number.isFinite(item.riskScore))
+    .sort((a, b) => new Date(a.assessmentDate || 0) - new Date(b.assessmentDate || 0))
+    .slice(-10)
     .map((item, idx) => ({
       date: item.assessmentDate
         ? new Date(item.assessmentDate).toLocaleDateString('en-US', {
@@ -389,6 +594,9 @@ const RiskAssessment = () => {
     `w-full px-3.5 py-2.5 text-sm rounded-lg border focus:outline-none focus:ring-2 focus:ring-forest bg-white transition ${
       hasErr ? 'border-red-400 focus:ring-red-500' : 'border-gray-200'
     }`;
+
+  const docMeta = activeAssessment?.documentMetadata;
+  const extractedFieldsSet = new Set(docMeta?.extractedFields || []);
 
   return (
     <div className="space-y-5 sm:space-y-6">
@@ -409,7 +617,7 @@ const RiskAssessment = () => {
           <p className="text-xs text-gray-500 mt-1">
             Age:{' '}
             <strong>
-              {profileResolvedAge !== null ? `${profileResolvedAge} yrs` : 'Not set on profile'}
+              {profileResolvedAge !== null ? `${profileResolvedAge} yrs` : 'Auto-read from report'}
             </strong>{' '}
             · Gender:{' '}
             <strong className="capitalize">{selectedPatient.gender || 'other'}</strong>
@@ -433,19 +641,44 @@ const RiskAssessment = () => {
         </Link>
       </div>
 
-      {/* Main Grid: Input Form + Active Result */}
+      {/* Main Grid: Input Panel (Upload or Manual) + Active Result */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
-        {/* Form Card */}
-        <form
-          onSubmit={handleSubmit}
-          noValidate
-          className="lg:col-span-5 bg-white rounded-xl shadow-card border border-ivory-dark p-5 sm:p-6 space-y-4"
-        >
-          <div className="flex items-center gap-2 pb-3 border-b border-gray-100">
-            <HeartPulse className="w-4 h-4 text-forest" />
-            <h2 className="text-sm font-semibold text-forest-dark">
-              Clinical Vitals &amp; Risk Factors
-            </h2>
+        <div className="lg:col-span-5 bg-white rounded-xl shadow-card border border-ivory-dark p-5 sm:p-6 space-y-4">
+          {/* Mode Switcher Tabs */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-ivory border border-ivory-dark">
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode('upload');
+                setSubmitError('');
+                setSubmitSuccess('');
+              }}
+              className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+                inputMode === 'upload'
+                  ? 'bg-forest text-ivory shadow-sm'
+                  : 'text-forest-dark hover:bg-white/70'
+              }`}
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              <span>Upload Report / Rx</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode('manual');
+                setSubmitError('');
+                setSubmitSuccess('');
+              }}
+              className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+                inputMode === 'manual'
+                  ? 'bg-forest text-ivory shadow-sm'
+                  : 'text-forest-dark hover:bg-white/70'
+              }`}
+            >
+              <HeartPulse className="w-3.5 h-3.5" />
+              <span>Manual Vitals</span>
+            </button>
           </div>
 
           {submitError && (
@@ -468,163 +701,316 @@ const RiskAssessment = () => {
             </div>
           )}
 
-          {requiresAgeInput && (
-            <div>
-              <label htmlFor="risk-age" className="block text-xs font-semibold text-gray-700 mb-1">
-                Patient Age (Years) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="risk-age"
-                type="number"
-                name="age"
-                value={formData.age}
-                onChange={handleChange}
-                min="0"
-                max="125"
-                placeholder="e.g. 45"
-                className={inputClass(Boolean(fieldErrors.age))}
-              />
-              {fieldErrors.age ? (
-                <p className="text-xs text-red-600 mt-1">{fieldErrors.age}</p>
-              ) : (
-                <p className="text-[11px] text-gray-400 mt-1">
-                  Age is not set on this patient profile yet.
+          {inputMode === 'upload' ? (
+            <form onSubmit={handleAnalyzeDocuments} className="space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-forest-dark">
+                  Upload Diagnosis Report or Prescription
+                </h2>
+                <p className="text-[11px] text-gray-500 mt-0.5 leading-relaxed">
+                  Drag and drop lab reports or prescriptions from your computer. Supports{' '}
+                  <strong>PDF, DOCX, DOC, JPEG/PNG photos, and TXT</strong> (up to 5 files, 10 MB each).
                 </p>
-              )}
-            </div>
-          )}
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label htmlFor="risk-bmi" className="block text-xs font-semibold text-gray-700 mb-1">
-                BMI (kg/m²) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="risk-bmi"
-                type="number"
-                step="0.1"
-                name="bmi"
-                value={formData.bmi}
-                onChange={handleChange}
-                placeholder="e.g. 26.4"
-                className={inputClass(Boolean(fieldErrors.bmi))}
-              />
-              {fieldErrors.bmi && <p className="text-xs text-red-600 mt-1">{fieldErrors.bmi}</p>}
-            </div>
-
-            <div>
-              <label
-                htmlFor="risk-sugar"
-                className="block text-xs font-semibold text-gray-700 mb-1"
+              {/* Drag-and-Drop Zone */}
+              <div
+                data-testid="report-dropzone"
+                role="button"
+                tabIndex={0}
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className={`rounded-xl border-2 border-dashed p-6 text-center cursor-pointer transition-colors ${
+                  isDragging
+                    ? 'border-forest bg-sage-light/25'
+                    : 'border-sage hover:border-forest bg-ivory-light/70 hover:bg-ivory'
+                }`}
               >
-                Fasting Sugar (mg/dL) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="risk-sugar"
-                type="number"
-                step="1"
-                name="fastingBloodSugar"
-                value={formData.fastingBloodSugar}
-                onChange={handleChange}
-                placeholder="e.g. 114"
-                className={inputClass(Boolean(fieldErrors.fastingBloodSugar))}
-              />
-              {fieldErrors.fastingBloodSugar && (
-                <p className="text-xs text-red-600 mt-1">{fieldErrors.fastingBloodSugar}</p>
+                <input
+                  ref={fileInputRef}
+                  data-testid="report-file-input"
+                  type="file"
+                  multiple
+                  accept=".pdf,.doc,.docx,.txt,.csv,.md,.jpg,.jpeg,.png,.webp,.bmp,application/pdf,image/*"
+                  onChange={handleFileInputChange}
+                  className="hidden"
+                />
+                <div className="w-11 h-11 rounded-full bg-white border border-ivory-dark flex items-center justify-center mx-auto mb-3 text-forest shadow-subtle">
+                  <UploadCloud className="w-5 h-5" />
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-forest-dark">
+                  {isDragging
+                    ? 'Drop your medical files here'
+                    : 'Drag & drop diagnosis reports or prescriptions here'}
+                </p>
+                <p className="text-[11px] text-gray-500 mt-1">
+                  or <span className="text-forest font-semibold underline">browse from device</span>
+                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                  {['PDF', 'DOCX / DOC', 'JPEG / PNG Photo', 'TXT'].map((fmt) => (
+                    <span
+                      key={fmt}
+                      className="px-2 py-0.5 rounded bg-white border border-ivory-dark text-[10px] font-medium text-gray-600"
+                    >
+                      {fmt}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Queued Files List */}
+              {selectedFiles.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-forest-dark">
+                    Ready to Analyze ({selectedFiles.length}/{MAX_UPLOAD_FILES})
+                  </p>
+                  <ul className="space-y-2">
+                    {selectedFiles.map((file, idx) => {
+                      const info = getFileKindInfo(file.name);
+                      return (
+                        <li
+                          key={`${file.name}-${file.size}-${idx}`}
+                          className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-ivory-light border border-ivory-dark"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded-md bg-white border border-ivory-dark flex items-center justify-center text-forest shrink-0">
+                              {info.isImage ? (
+                                <ImageIcon className="w-4 h-4" />
+                              ) : (
+                                <FileText className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-forest-dark truncate">
+                                {file.name}
+                              </p>
+                              <p className="text-[10px] text-gray-500">
+                                {info.label} · {formatFileSize(file.size)}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFile(idx)}
+                            aria-label={`Remove ${file.name}`}
+                            className="p-1.5 text-gray-400 hover:text-red-600 rounded transition-colors"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               )}
-            </div>
 
-            <div>
-              <label htmlFor="risk-sbp" className="block text-xs font-semibold text-gray-700 mb-1">
-                Systolic BP (mmHg) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="risk-sbp"
-                type="number"
-                step="1"
-                name="systolicBp"
-                value={formData.systolicBp}
-                onChange={handleChange}
-                placeholder="e.g. 132"
-                className={inputClass(Boolean(fieldErrors.systolicBp))}
-              />
-              {fieldErrors.systolicBp && (
-                <p className="text-xs text-red-600 mt-1">{fieldErrors.systolicBp}</p>
+              <button
+                type="submit"
+                disabled={isSubmitting || selectedFiles.length === 0}
+                className="w-full min-h-[44px] bg-forest hover:bg-forest-dark text-white font-medium py-2.5 px-4 rounded-lg text-sm transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>
+                  {isSubmitting
+                    ? 'Extracting & Predicting Risk...'
+                    : 'Analyze Report & Predict Risk'}
+                </span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleManualSubmit} noValidate className="space-y-4">
+              <div className="flex items-center gap-2 pb-2 border-b border-gray-100">
+                <HeartPulse className="w-4 h-4 text-forest" />
+                <h2 className="text-sm font-semibold text-forest-dark">
+                  Clinical Vitals &amp; Risk Factors
+                </h2>
+              </div>
+
+              {requiresAgeInput && (
+                <div>
+                  <label
+                    htmlFor="risk-age"
+                    className="block text-xs font-semibold text-gray-700 mb-1"
+                  >
+                    Patient Age (Years) <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="risk-age"
+                    type="number"
+                    name="age"
+                    value={formData.age}
+                    onChange={handleChange}
+                    min="0"
+                    max="125"
+                    placeholder="e.g. 45"
+                    className={inputClass(Boolean(fieldErrors.age))}
+                  />
+                  {fieldErrors.age ? (
+                    <p className="text-xs text-red-600 mt-1">{fieldErrors.age}</p>
+                  ) : (
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      Age is not set on this patient profile yet.
+                    </p>
+                  )}
+                </div>
               )}
-            </div>
 
-            <div>
-              <label htmlFor="risk-dbp" className="block text-xs font-semibold text-gray-700 mb-1">
-                Diastolic BP (mmHg) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="risk-dbp"
-                type="number"
-                step="1"
-                name="diastolicBp"
-                value={formData.diastolicBp}
-                onChange={handleChange}
-                placeholder="e.g. 84"
-                className={inputClass(Boolean(fieldErrors.diastolicBp))}
-              />
-              {fieldErrors.diastolicBp && (
-                <p className="text-xs text-red-600 mt-1">{fieldErrors.diastolicBp}</p>
-              )}
-            </div>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label
+                    htmlFor="risk-bmi"
+                    className="block text-xs font-semibold text-gray-700 mb-1"
+                  >
+                    BMI (kg/m²) <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="risk-bmi"
+                    type="number"
+                    step="0.1"
+                    name="bmi"
+                    value={formData.bmi}
+                    onChange={handleChange}
+                    placeholder="e.g. 26.4"
+                    className={inputClass(Boolean(fieldErrors.bmi))}
+                  />
+                  {fieldErrors.bmi && (
+                    <p className="text-xs text-red-600 mt-1">{fieldErrors.bmi}</p>
+                  )}
+                </div>
 
-          <div>
-            <label htmlFor="risk-chol" className="block text-xs font-semibold text-gray-700 mb-1">
-              Total Cholesterol (mg/dL) <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="risk-chol"
-              type="number"
-              step="1"
-              name="cholesterol"
-              value={formData.cholesterol}
-              onChange={handleChange}
-              placeholder="e.g. 205"
-              className={inputClass(Boolean(fieldErrors.cholesterol))}
-            />
-            {fieldErrors.cholesterol && (
-              <p className="text-xs text-red-600 mt-1">{fieldErrors.cholesterol}</p>
-            )}
-          </div>
+                <div>
+                  <label
+                    htmlFor="risk-sugar"
+                    className="block text-xs font-semibold text-gray-700 mb-1"
+                  >
+                    Fasting Sugar (mg/dL) <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="risk-sugar"
+                    type="number"
+                    step="1"
+                    name="fastingBloodSugar"
+                    value={formData.fastingBloodSugar}
+                    onChange={handleChange}
+                    placeholder="e.g. 114"
+                    className={inputClass(Boolean(fieldErrors.fastingBloodSugar))}
+                  />
+                  {fieldErrors.fastingBloodSugar && (
+                    <p className="text-xs text-red-600 mt-1">{fieldErrors.fastingBloodSugar}</p>
+                  )}
+                </div>
 
-          <div className="pt-1 space-y-2.5">
-            <label className="flex items-center gap-2.5 text-xs font-medium text-forest-dark cursor-pointer">
-              <input
-                type="checkbox"
-                name="smoking"
-                checked={formData.smoking}
-                onChange={handleChange}
-                className="w-4 h-4 rounded border-gray-300 text-forest focus:ring-forest"
-              />
-              <span>Current tobacco / smoking habit</span>
-            </label>
+                <div>
+                  <label
+                    htmlFor="risk-sbp"
+                    className="block text-xs font-semibold text-gray-700 mb-1"
+                  >
+                    Systolic BP (mmHg) <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="risk-sbp"
+                    type="number"
+                    step="1"
+                    name="systolicBp"
+                    value={formData.systolicBp}
+                    onChange={handleChange}
+                    placeholder="e.g. 132"
+                    className={inputClass(Boolean(fieldErrors.systolicBp))}
+                  />
+                  {fieldErrors.systolicBp && (
+                    <p className="text-xs text-red-600 mt-1">{fieldErrors.systolicBp}</p>
+                  )}
+                </div>
 
-            <label className="flex items-center gap-2.5 text-xs font-medium text-forest-dark cursor-pointer">
-              <input
-                type="checkbox"
-                name="familyHistory"
-                checked={formData.familyHistory}
-                onChange={handleChange}
-                className="w-4 h-4 rounded border-gray-300 text-forest focus:ring-forest"
-              />
-              <span>Family history of diabetes or cardiovascular disease</span>
-            </label>
-          </div>
+                <div>
+                  <label
+                    htmlFor="risk-dbp"
+                    className="block text-xs font-semibold text-gray-700 mb-1"
+                  >
+                    Diastolic BP (mmHg) <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="risk-dbp"
+                    type="number"
+                    step="1"
+                    name="diastolicBp"
+                    value={formData.diastolicBp}
+                    onChange={handleChange}
+                    placeholder="e.g. 84"
+                    className={inputClass(Boolean(fieldErrors.diastolicBp))}
+                  />
+                  {fieldErrors.diastolicBp && (
+                    <p className="text-xs text-red-600 mt-1">{fieldErrors.diastolicBp}</p>
+                  )}
+                </div>
+              </div>
 
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="w-full min-h-[44px] bg-forest hover:bg-forest-dark text-white font-medium py-2.5 px-4 rounded-lg text-sm transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{isSubmitting ? 'Analyzing Health Risk...' : 'Run Risk Assessment'}</span>
-          </button>
-        </form>
+              <div>
+                <label
+                  htmlFor="risk-chol"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Total Cholesterol (mg/dL) <span className="text-red-600">*</span>
+                </label>
+                <input
+                  id="risk-chol"
+                  type="number"
+                  step="1"
+                  name="cholesterol"
+                  value={formData.cholesterol}
+                  onChange={handleChange}
+                  placeholder="e.g. 205"
+                  className={inputClass(Boolean(fieldErrors.cholesterol))}
+                />
+                {fieldErrors.cholesterol && (
+                  <p className="text-xs text-red-600 mt-1">{fieldErrors.cholesterol}</p>
+                )}
+              </div>
+
+              <div className="pt-1 space-y-2.5">
+                <label className="flex items-center gap-2.5 text-xs font-medium text-forest-dark cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name="smoking"
+                    checked={formData.smoking}
+                    onChange={handleChange}
+                    className="w-4 h-4 rounded border-gray-300 text-forest focus:ring-forest"
+                  />
+                  <span>Current tobacco / smoking habit</span>
+                </label>
+
+                <label className="flex items-center gap-2.5 text-xs font-medium text-forest-dark cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name="familyHistory"
+                    checked={formData.familyHistory}
+                    onChange={handleChange}
+                    className="w-4 h-4 rounded border-gray-300 text-forest focus:ring-forest"
+                  />
+                  <span>Family history of diabetes or cardiovascular disease</span>
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full min-h-[44px] bg-forest hover:bg-forest-dark text-white font-medium py-2.5 px-4 rounded-lg text-sm transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{isSubmitting ? 'Analyzing Health Risk...' : 'Run Risk Assessment'}</span>
+              </button>
+            </form>
+          )}
+        </div>
 
         {/* Active Result Panel */}
         <div className="lg:col-span-7 space-y-5">
@@ -644,9 +1030,16 @@ const RiskAssessment = () => {
               <div className="bg-white rounded-xl shadow-card border border-ivory-dark p-5 sm:p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-gray-100">
                   <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-sage-dark">
-                      Predicted Primary Risk Focus
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-sage-dark">
+                        Predicted Primary Risk Focus
+                      </p>
+                      <span className="px-2 py-0.5 rounded bg-ivory border border-ivory-dark text-[10px] font-semibold text-forest-dark">
+                        {activeAssessment.assessmentSource === 'document_upload'
+                          ? 'From Uploaded Report'
+                          : 'Manual Vitals'}
+                      </span>
+                    </div>
                     <h2 className="text-base sm:text-lg font-bold text-forest-dark mt-0.5">
                       {activeAssessment.predictedDisease}
                     </h2>
@@ -662,9 +1055,11 @@ const RiskAssessment = () => {
                   </div>
 
                   <div className="flex items-center gap-2.5">
-                    <span className="text-2xl sm:text-3xl font-bold text-forest-dark">
-                      {activeAssessment.riskScore}%
-                    </span>
+                    {activeAssessment.riskScore !== null && activeAssessment.riskScore !== undefined && (
+                      <span className="text-2xl sm:text-3xl font-bold text-forest-dark">
+                        {activeAssessment.riskScore}%
+                      </span>
+                    )}
                     <span
                       className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${getRiskBadgeStyle(
                         activeAssessment.riskCategory
@@ -674,6 +1069,103 @@ const RiskAssessment = () => {
                     </span>
                   </div>
                 </div>
+
+                {/* Document Extraction Insights */}
+                {activeAssessment.assessmentSource === 'document_upload' && docMeta && (
+                  <div className="mt-4 p-4 rounded-xl bg-ivory-light border border-ivory-dark space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-forest" />
+                        <h3 className="text-xs font-semibold text-forest-dark">
+                          Extracted Report &amp; Prescription Insights
+                        </h3>
+                      </div>
+                      {Array.isArray(docMeta.files) && docMeta.files.length > 0 && (
+                        <span className="text-[11px] text-gray-500">
+                          {docMeta.files.map((f) => f.fileName).join(', ')}
+                        </span>
+                      )}
+                    </div>
+
+                    {docMeta.summary && (
+                      <p className="text-xs text-gray-700 leading-relaxed">{docMeta.summary}</p>
+                    )}
+
+                    {/* Extracted vs Baseline Vitals */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      {[
+                        { key: 'bmi', label: 'BMI', val: activeAssessment.inputMetrics?.bmi },
+                        {
+                          key: 'systolicBp',
+                          label: 'BP (mmHg)',
+                          val:
+                            activeAssessment.inputMetrics?.systolicBp != null &&
+                            activeAssessment.inputMetrics?.diastolicBp != null
+                              ? `${activeAssessment.inputMetrics.systolicBp}/${activeAssessment.inputMetrics.diastolicBp}`
+                              : null
+                        },
+                        {
+                          key: 'fastingBloodSugar',
+                          label: 'FBS (mg/dL)',
+                          val: activeAssessment.inputMetrics?.fastingBloodSugar
+                        },
+                        {
+                          key: 'cholesterol',
+                          label: 'Cholesterol',
+                          val: activeAssessment.inputMetrics?.cholesterol
+                        },
+                        {
+                          key: 'age',
+                          label: 'Age',
+                          val: activeAssessment.inputMetrics?.age
+                        }
+                      ].map((metric) => {
+                        const hasVal = metric.val !== null && metric.val !== undefined && metric.val !== '';
+                        const wasExtracted =
+                          extractedFieldsSet.has(metric.key) ||
+                          (metric.key === 'age' && profileResolvedAge !== null);
+                        return (
+                          <div
+                            key={metric.key}
+                            className="p-2 rounded-lg bg-white border border-ivory-dark"
+                          >
+                            <p className="text-[10px] text-gray-500">{metric.label}</p>
+                            <p className="text-xs font-bold text-forest-dark">
+                              {hasVal ? metric.val : 'Not supplied'}
+                            </p>
+                            <p className="text-[9px] text-sage-dark font-medium">
+                              {!hasVal ? 'Missing' : wasExtracted ? 'Extracted' : 'Verified profile'}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Medications & Conditions */}
+                    {(docMeta.extractedMedications?.length > 0 ||
+                      docMeta.detectedConditions?.length > 0) && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {(docMeta.detectedConditions || []).map((cond, i) => (
+                          <span
+                            key={`cond-${i}`}
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 border border-amber-200 text-amber-900"
+                          >
+                            {cond}
+                          </span>
+                        ))}
+                        {(docMeta.extractedMedications || []).map((med, i) => (
+                          <span
+                            key={`med-${i}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-sage-light/30 border border-sage/60 text-forest-dark"
+                          >
+                            <Pill className="w-3 h-3" />
+                            <span>{med}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Suggested Diagnostic Lab Tests */}
                 <div className="mt-4">
@@ -750,12 +1242,268 @@ const RiskAssessment = () => {
                 No Risk Assessments Recorded Yet
               </h2>
               <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto leading-relaxed">
-                Enter {selectedPatient.name}&apos;s clinical vitals on the left to compute an ML-based
-                disease risk index, diagnostic test recommendations, and a 1-year preventive roadmap.
+                Drag and drop {selectedPatient.name}&apos;s diagnosis report or prescription (PDF,
+                DOCX, JPEG/PNG photo, or TXT) on the left to extract clinical indicators and generate
+                a personalized risk assessment and 1-year preventive roadmap.
               </p>
             </div>
           )}
         </div>
+      </div>
+
+      {/* Year-by-Year (Year 1 - Year 5) Annual Disease Progression Outlook */}
+      <div className="bg-white rounded-xl shadow-card border border-ivory-dark p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100">
+          <div>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-sage-dark">
+              Annual Survival &amp; Clinical Progression Engine (Year 1 – Year 5)
+            </span>
+            <h2 className="text-base sm:text-lg font-bold text-forest-dark">
+              Year-by-Year Disease Risk Predictions
+            </h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Evaluated strictly from verified longitudinal records using survival models (Risk(t) = 1 - S(t)). Missing variables or unvalidated horizons are never interpolated.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isEvaluatingFiveYear}
+            onClick={handleEvaluateFiveYear}
+            className="bg-forest hover:bg-forest-dark text-white text-xs font-semibold px-4 py-2 rounded-lg disabled:opacity-50 shrink-0"
+          >
+            {isEvaluatingFiveYear ? 'Evaluating Year 1–5...' : 'Evaluate Year 1–5 Progression'}
+          </button>
+        </div>
+
+        {!fiveYearReport ? (
+          <p className="text-xs text-gray-500">
+            Upload medical reports in Medical Timeline or click &ldquo;Evaluate Year 1–5 Progression&rdquo; to assess all 6 independent disease tracks (Prediabetes, Diabetic Kidney, CKD KFRE, Cardiovascular, Hypertension, Dyslipidemia).
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {fiveYearReport.disclaimer && (
+              <p className="text-[11px] text-gray-600 bg-ivory-light p-3 rounded-lg border border-ivory-dark">
+                {fiveYearReport.disclaimer}
+              </p>
+            )}
+
+            {fiveYearReport.aiExplanation && (
+              <div className="p-3.5 rounded-xl bg-sage-light/20 border border-sage text-xs text-forest-dark space-y-1">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-forest" />
+                  <span>AI Clinical Summary (Gemini)</span>
+                </p>
+                <p className="leading-relaxed">{fiveYearReport.aiExplanation}</p>
+              </div>
+            )}
+
+            {/* Dynamic Reassessment Comparison with Previous Evaluation */}
+            {Array.isArray(fiveYearReport.comparisonWithPrevious) &&
+              fiveYearReport.comparisonWithPrevious.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+                  <p className="text-xs font-bold text-amber-900">
+                    Changes Since Previous Assessment
+                  </p>
+                  {fiveYearReport.comparisonWithPrevious.map((c, idx) => (
+                    <p key={idx} className="text-[11px] text-amber-900">
+                      <strong>{c.diseaseName}:</strong> {c.reason}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {(fiveYearReport.assessments || []).map((item, idx) => {
+                const rows = Array.isArray(item.annualPredictions) ? item.annualPredictions : [];
+                const hasCalculatedPoints = rows.some(
+                  (r) => r.status === 'Calculated' && r.cumulativeRiskPct !== null
+                );
+
+                return (
+                  <article
+                    key={item.categoryId || idx}
+                    data-testid={`annual-card-${item.categoryId || idx}`}
+                    className="p-4 sm:p-5 rounded-xl bg-ivory-light/60 border border-ivory-dark flex flex-col justify-between space-y-4"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-sage-dark">
+                            Track {item.trackCode || idx + 1} · {item.riskMeasureType || 'Clinical Assessment'}
+                          </span>
+                          <h3 className="text-sm font-bold text-forest-dark">
+                            {item.diseaseName || item.diseaseOutcome}
+                          </h3>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-ivory-dark text-forest-dark capitalize shrink-0">
+                          {item.eligibilityStatus?.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] text-gray-600 space-y-0.5">
+                        <p>
+                          <strong>Current Status:</strong> {item.currentPatientStatus || item.riskBand}
+                        </p>
+                        <p>
+                          <strong>Model:</strong> {item.modelName} ({item.modelVersion})
+                        </p>
+                        {item.evidenceSource && (
+                          <p>
+                            <strong>Evidence:</strong> {item.evidenceSource}
+                          </p>
+                        )}
+                        {fiveYearReport.evaluatedAt && (
+                          <p>
+                            <strong>Prediction Date:</strong>{' '}
+                            {new Date(fiveYearReport.evaluatedAt).toLocaleDateString()}
+                          </p>
+                        )}
+                      </div>
+
+                      <p className="text-xs text-gray-800 bg-white p-2.5 rounded-lg border border-ivory-dark">
+                        {item.statusMessage}
+                      </p>
+
+                      {/* Year 1 - Year 5 Cumulative Risk Table */}
+                      {rows.length > 0 && (
+                        <div className="overflow-x-auto bg-white rounded-lg border border-ivory-dark">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-ivory text-forest-dark border-b border-ivory-dark">
+                              <tr>
+                                <th className="py-1.5 px-2.5 font-semibold">Horizon</th>
+                                <th className="py-1.5 px-2.5 font-semibold">Cumulative Risk</th>
+                                <th className="py-1.5 px-2.5 font-semibold">Uncertainty</th>
+                                <th className="py-1.5 px-2.5 font-semibold">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100">
+                              {rows.map((r) => (
+                                <tr key={r.year}>
+                                  <td className="py-1.5 px-2.5 font-medium text-forest-dark">
+                                    {r.label}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 font-bold text-forest-dark">
+                                    {r.cumulativeRiskPct !== null && r.cumulativeRiskPct !== undefined
+                                      ? `${r.cumulativeRiskPct}%`
+                                      : '—'}
+                                  </td>
+                                  <td className="py-1.5 px-2.5 text-gray-500">
+                                    {r.uncertaintyInterval || '—'}
+                                  </td>
+                                  <td className="py-1.5 px-2.5">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                        r.status === 'Calculated'
+                                          ? 'bg-emerald-50 text-emerald-800'
+                                          : 'bg-gray-100 text-gray-600'
+                                      }`}
+                                      title={r.note || ''}
+                                    >
+                                      {r.status}
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {/* Year 1 - Year 5 Line Chart (only real calculated outputs, no interpolation) */}
+                      {hasCalculatedPoints && (
+                        <div className="bg-white rounded-lg border border-ivory-dark p-3">
+                          <p className="text-[10px] font-semibold text-gray-500 mb-1.5">
+                            5-Year Cumulative Risk Trajectory (%)
+                          </p>
+                          <div className="h-32 w-full">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <LineChart
+                                data={rows.map((r) => ({
+                                  label: r.label,
+                                  cumulativeRiskPct: r.cumulativeRiskPct
+                                }))}
+                                margin={{ top: 5, right: 10, left: -24, bottom: 0 }}
+                              >
+                                <CartesianGrid strokeDasharray="3 3" stroke="#E7E2D5" />
+                                <XAxis dataKey="label" fontSize={10} />
+                                <YAxis domain={[0, 'auto']} fontSize={10} />
+                                <Tooltip />
+                                <Line
+                                  type="monotone"
+                                  dataKey="cumulativeRiskPct"
+                                  stroke="#263B36"
+                                  strokeWidth={2}
+                                  dot={{ r: 3 }}
+                                  connectNulls={false}
+                                />
+                              </LineChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Risk Factors */}
+                      {Array.isArray(item.riskFactors) && item.riskFactors.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {item.riskFactors.map((rf, rfIdx) => (
+                            <span
+                              key={rfIdx}
+                              className="px-2 py-0.5 rounded-full bg-white border border-ivory-dark text-[10px] text-forest-dark"
+                            >
+                              {rf}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Provided Variables with Source & Date */}
+                      {Array.isArray(item.providedVariables) && item.providedVariables.length > 0 && (
+                        <div className="text-[10px] text-gray-600">
+                          <strong>Verified Inputs:</strong>{' '}
+                          {item.providedVariables
+                            .map(
+                              (pv) =>
+                                `${pv.variable}=${pv.value}${pv.unit ? ` ${pv.unit}` : ''} (${pv.source}${
+                                  pv.observedAt
+                                    ? `, ${new Date(pv.observedAt).toLocaleDateString()}`
+                                    : ''
+                                })`
+                            )
+                            .join(' · ')}
+                        </div>
+                      )}
+
+                      {/* Missing Variables */}
+                      {Array.isArray(item.missingInputs) && item.missingInputs.length > 0 && (
+                        <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 text-[11px] text-amber-900 space-y-1">
+                          <p className="font-semibold">Missing Required Information:</p>
+                          {item.missingInputs.map((m, mIdx) => (
+                            <p key={mIdx}>
+                              • <strong>{typeof m === 'string' ? m : m.variable}</strong>
+                              {m.reason ? ` — ${m.reason}` : ''}
+                              {m.action ? ` (${m.action})` : ''}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-ivory-dark pt-2.5 space-y-1 text-[10px] text-gray-600">
+                      <p>
+                        <strong>Clinical Interpretation:</strong> {item.clinicalInterpretation}
+                      </p>
+                      {Array.isArray(item.limitations) && item.limitations.length > 0 && (
+                        <p className="text-gray-500">
+                          <strong>Limitations:</strong> {item.limitations.join(' ')}
+                        </p>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Assessment History Table */}
@@ -789,6 +1537,9 @@ const RiskAssessment = () => {
                         )}`}
                       >
                         {item.riskCategory} · {item.riskScore}%
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-ivory border border-ivory-dark text-[10px] text-gray-600">
+                        {item.assessmentSource === 'document_upload' ? 'Document' : 'Manual'}
                       </span>
                     </div>
                     <p className="text-[11px] text-gray-500 mt-0.5">

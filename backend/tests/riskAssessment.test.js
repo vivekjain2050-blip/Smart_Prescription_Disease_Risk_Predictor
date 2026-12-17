@@ -272,4 +272,160 @@ describe('Module 4: Risk Assessments API & Patient Scoping', () => {
       process.env.JWT_SECRET = originalEnvSecret;
     }
   });
+
+  it('POST /api/risk-assessments/analyze-document handles multipart upload, validates file type, and scopes to PatientProfile', async () => {
+    const originalEnvSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = VALID_TEST_SECRET;
+
+    const ownerAId = '673cf9010000000000000a02';
+    const selfProfileId = '673cf9010000000000000b02';
+
+    const originalUserFindById = User.findById;
+    const originalProfileFindOne = PatientProfile.findOne;
+    const originalAssessmentCreate = RiskAssessment.create;
+    const originalPredictFromDocs = mlServiceClient.predictRiskFromDocuments;
+
+    User.findById = (id) => ({
+      select: async () =>
+        String(id) === ownerAId
+          ? { _id: ownerAId, name: 'Owner A', email: 'a@example.com', isActive: true, tokenVersion: 0 }
+          : null
+    });
+
+    PatientProfile.findOne = async (filter) => {
+      if (
+        String(filter._id) === selfProfileId &&
+        String(filter.accountOwnerId) === ownerAId &&
+        filter.isActive === true
+      ) {
+        return {
+          _id: selfProfileId,
+          accountOwnerId: ownerAId,
+          name: 'Aarav Patel',
+          relationship: 'self',
+          age: 50,
+          gender: 'male',
+          allergies: [],
+          chronicConditions: [],
+          isActive: true
+        };
+      }
+      return null;
+    };
+
+    mlServiceClient.predictRiskFromDocuments = async ({ files }) => {
+      assert.strictEqual(files.length, 1);
+      assert.strictEqual(files[0].originalname, 'lab-report.txt');
+      return {
+        disease: 'Type 2 Diabetes & Glycemic Risk',
+        riskScore: 69.0,
+        riskCategory: 'High',
+        predictionSource: 'scikit-learn+clinical-rules',
+        extractedMetrics: {
+          age: 50,
+          gender: 'male',
+          bmi: 27.5,
+          systolicBp: 144,
+          diastolicBp: 90,
+          fastingBloodSugar: 148,
+          cholesterol: 222,
+          smoking: false,
+          familyHistory: false
+        },
+        documentMetadata: {
+          files: [{ fileName: 'lab-report.txt', mimeType: 'text/plain', sizeBytes: files[0].buffer.length }],
+          extractedMedications: ['Metformin'],
+          detectedConditions: ['Type 2 Diabetes'],
+          extractedFields: ['systolicBp', 'diastolicBp', 'fastingBloodSugar'],
+          assumedBaselineFields: ['bmi', 'cholesterol'],
+          summary: 'Extracted diabetes indicators and Metformin prescription.',
+          extractionSource: 'document-parser'
+        },
+        suggestedLabTests: [{ testName: 'HbA1c', purpose: 'Check 3-month glucose average.' }],
+        roadmap: {
+          threeMonth: 'Monitor fasting sugar weekly.',
+          sixMonth: 'Repeat HbA1c.',
+          oneYear: 'Annual cardiometabolic review.'
+        }
+      };
+    };
+
+    RiskAssessment.create = async (doc) => ({
+      _id: '673cf9010000000000000d99',
+      ...doc,
+      createdAt: new Date().toISOString()
+    });
+
+    const sendMultipart = (port, { token, patientProfileId, filename, contentType, content }) =>
+      new Promise((resolve, reject) => {
+        const boundary = '----TestBoundary12345';
+        const parts = [
+          `--${boundary}\r\nContent-Disposition: form-data; name="patientProfileId"\r\n\r\n${patientProfileId}\r\n`,
+          `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`,
+          content,
+          `\r\n--${boundary}--\r\n`
+        ];
+        const bodyBuf = Buffer.concat(parts.map((p) => (Buffer.isBuffer(p) ? p : Buffer.from(p, 'utf8'))));
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/risk-assessments/analyze-document',
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': `multipart/form-data; boundary=${boundary}`,
+              'Content-Length': bodyBuf.length
+            }
+          },
+          (res) => {
+            let raw = '';
+            res.on('data', (chunk) => {
+              raw += chunk;
+            });
+            res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+          }
+        );
+        req.on('error', reject);
+        req.write(bodyBuf);
+        req.end();
+      });
+
+    const app = require('../server');
+    const server = app.listen(0);
+    const { port } = server.address();
+    const tokenA = generateToken(ownerAId, 0);
+
+    try {
+      // Unsupported file extension -> 400
+      const badFileRes = await sendMultipart(port, {
+        token: tokenA,
+        patientProfileId: selfProfileId,
+        filename: 'script.exe',
+        contentType: 'application/octet-stream',
+        content: Buffer.from('binary')
+      });
+      assert.strictEqual(badFileRes.status, 400);
+
+      // Valid clinical document -> 201
+      const okRes = await sendMultipart(port, {
+        token: tokenA,
+        patientProfileId: selfProfileId,
+        filename: 'lab-report.txt',
+        contentType: 'text/plain',
+        content: Buffer.from('BP: 144/90 Fasting Blood Sugar: 148 Metformin 500mg')
+      });
+      assert.strictEqual(okRes.status, 201);
+      assert.strictEqual(okRes.body.data.assessmentSource, 'document_upload');
+      assert.strictEqual(okRes.body.data.riskCategory, 'High');
+      assert.deepStrictEqual(okRes.body.data.documentMetadata.extractedMedications, ['Metformin']);
+    } finally {
+      server.close();
+      User.findById = originalUserFindById;
+      PatientProfile.findOne = originalProfileFindOne;
+      RiskAssessment.create = originalAssessmentCreate;
+      mlServiceClient.predictRiskFromDocuments = originalPredictFromDocs;
+      process.env.JWT_SECRET = originalEnvSecret;
+    }
+  });
 });

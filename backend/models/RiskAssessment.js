@@ -39,15 +39,17 @@ const riskAssessmentSchema = new mongoose.Schema(
       default: Date.now
     },
     inputMetrics: {
-      age: { type: Number, required: true, min: 0, max: 125 },
-      gender: { type: String, enum: ['male', 'female', 'other'], default: 'other' },
-      bmi: { type: Number, required: true, min: 10, max: 80 },
-      systolicBp: { type: Number, required: true, min: 60, max: 260 },
-      diastolicBp: { type: Number, required: true, min: 40, max: 160 },
-      fastingBloodSugar: { type: Number, required: true, min: 40, max: 600 },
-      cholesterol: { type: Number, required: true, min: 80, max: 600 },
-      smoking: { type: Boolean, default: false },
-      familyHistory: { type: Boolean, default: false }
+      age: { type: Number, default: null, min: 0, max: 125 },
+      gender: { type: String, enum: ['male', 'female', 'other', null], default: null },
+      heightCm: { type: Number, default: null, min: 30, max: 260 },
+      weightKg: { type: Number, default: null, min: 1, max: 400 },
+      bmi: { type: Number, default: null, min: 10, max: 80 },
+      systolicBp: { type: Number, default: null, min: 40, max: 300 },
+      diastolicBp: { type: Number, default: null, min: 20, max: 200 },
+      fastingBloodSugar: { type: Number, default: null, min: 20, max: 900 },
+      cholesterol: { type: Number, default: null, min: 40, max: 900 },
+      smoking: { type: Boolean, default: null },
+      familyHistory: { type: Boolean, default: null }
     },
     predictedDisease: {
       type: String,
@@ -57,22 +59,52 @@ const riskAssessmentSchema = new mongoose.Schema(
     },
     riskScore: {
       type: Number,
-      required: true,
+      default: null,
       min: 0,
       max: 100
     },
     riskCategory: {
       type: String,
       enum: {
-        values: RISK_CATEGORIES,
+        values: ['Low', 'Moderate', 'High', 'Structured Assessment', 'Insufficient Data'],
         message: '{VALUE} is not a valid risk category'
       },
       required: true
+    },
+    inputSignatureHash: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    sourceDocumentIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'MedicalDocument' }],
+      default: []
     },
     predictionSource: {
       type: String,
       trim: true,
       default: 'scikit-learn+clinical-rules'
+    },
+    assessmentSource: {
+      type: String,
+      enum: ['manual', 'document_upload'],
+      default: 'manual'
+    },
+    documentMetadata: {
+      files: [
+        {
+          _id: false,
+          fileName: { type: String, trim: true, maxlength: 200 },
+          mimeType: { type: String, trim: true, maxlength: 120 },
+          sizeBytes: { type: Number, min: 0 }
+        }
+      ],
+      extractedMedications: { type: [String], default: [] },
+      detectedConditions: { type: [String], default: [] },
+      extractedFields: { type: [String], default: [] },
+      assumedBaselineFields: { type: [String], default: [] },
+      summary: { type: String, trim: true, maxlength: 600 },
+      extractionSource: { type: String, trim: true, maxlength: 80 }
     },
     suggestedLabTests: {
       type: [suggestedLabTestSchema],

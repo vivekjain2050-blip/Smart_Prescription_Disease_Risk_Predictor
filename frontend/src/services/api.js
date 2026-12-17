@@ -8,12 +8,15 @@ const api = axios.create({
   timeout: 15000 // 15-second timeout to prevent hung requests
 });
 
-// Automatically inject JWT token from localStorage
+// Automatically inject JWT token from localStorage and allow multipart boundary for FormData
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+      delete config.headers['Content-Type'];
     }
     return config;
   },

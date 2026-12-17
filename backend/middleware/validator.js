@@ -18,7 +18,11 @@ const ALLOWED_PATIENT_FIELDS = new Set([
   'contactNumber',
   'address',
   'allergies',
-  'chronicConditions'
+  'chronicConditions',
+  'heightCm',
+  'weightKg',
+  'smokingStatus',
+  'familyHistory'
 ]);
 
 const isPlainObject = (val) => Boolean(val && typeof val === 'object' && !Array.isArray(val));
@@ -140,6 +144,48 @@ const validateCommonPatientFields = (body, { requireName = false } = {}) => {
       return { errorMessage: parsedConditions.errorMessage };
     }
     sanitized.chronicConditions = parsedConditions.value;
+  }
+
+  const { heightCm, weightKg, smokingStatus, familyHistory } = body;
+  if (heightCm !== undefined && heightCm !== null && heightCm !== '') {
+    const h = Number(heightCm);
+    if (!Number.isFinite(h) || h < 50 || h > 260) {
+      return { errorMessage: 'Height must be between 50 and 260 cm' };
+    }
+    sanitized.heightCm = Math.round(h * 10) / 10;
+  } else if (heightCm === null) {
+    sanitized.heightCm = null;
+  }
+
+  if (weightKg !== undefined && weightKg !== null && weightKg !== '') {
+    const w = Number(weightKg);
+    if (!Number.isFinite(w) || w < 15 || w > 350) {
+      return { errorMessage: 'Weight must be between 15 and 350 kg' };
+    }
+    sanitized.weightKg = Math.round(w * 10) / 10;
+  } else if (weightKg === null) {
+    sanitized.weightKg = null;
+  }
+
+  if (smokingStatus !== undefined) {
+    const normalizedSmoking = String(smokingStatus).trim().toLowerCase();
+    if (!['never', 'former', 'current', 'unknown'].includes(normalizedSmoking)) {
+      return { errorMessage: 'Smoking status must be never, former, current, or unknown' };
+    }
+    sanitized.smokingStatus = normalizedSmoking;
+  }
+
+  if (familyHistory !== undefined && familyHistory !== null) {
+    if (!isPlainObject(familyHistory)) {
+      return { errorMessage: 'Family history must be an object' };
+    }
+    sanitized.familyHistory = {
+      diabetes: typeof familyHistory.diabetes === 'boolean' ? familyHistory.diabetes : null,
+      hypertension: typeof familyHistory.hypertension === 'boolean' ? familyHistory.hypertension : null,
+      cardiovascular: typeof familyHistory.cardiovascular === 'boolean' ? familyHistory.cardiovascular : null,
+      kidneyDisease: typeof familyHistory.kidneyDisease === 'boolean' ? familyHistory.kidneyDisease : null,
+      notes: typeof familyHistory.notes === 'string' ? familyHistory.notes.trim().slice(0, 200) : ''
+    };
   }
 
   return { sanitized };

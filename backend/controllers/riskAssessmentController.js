@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const RiskAssessment = require('../models/RiskAssessment');
 const { ACCOUNT_CASCADE_CLEANUP_HANDLERS } = require('./authController');
@@ -114,12 +115,39 @@ const createRiskAssessment = async (req, res) => {
         : []
     };
 
+    const inputSignatureHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ source: 'manual', mlPayload }))
+      .digest('hex');
+
+    const canQueryExisting =
+      mongoose.connection?.readyState === 1 ||
+      RiskAssessment.findOne !== mongoose.Model.findOne;
+
+    if (canQueryExisting) {
+      const existing = await RiskAssessment.findOne({
+        accountOwnerId,
+        patientProfileId: patientProfile._id,
+        inputSignatureHash
+      });
+      if (existing) {
+        return res.status(200).json({
+          success: true,
+          deduplicated: true,
+          message: 'Identical clinical inputs already assessed; returning existing assessment.',
+          data: existing
+        });
+      }
+    }
+
     const prediction = await mlServiceClient.predictDiseaseRisk(mlPayload);
 
     const savedAssessment = await RiskAssessment.create({
       accountOwnerId,
       patientProfileId: patientProfile._id,
       assessmentDate: new Date(),
+      assessmentSource: 'manual',
+      inputSignatureHash,
       inputMetrics: {
         age: resolvedAge,
         gender: resolvedGender,
@@ -156,6 +184,139 @@ const createRiskAssessment = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'An error occurred while generating the disease risk assessment'
+    });
+  }
+};
+
+// @desc    Analyze uploaded diagnosis report(s) / prescription(s) and save risk assessment
+// @route   POST /api/risk-assessments/analyze-document
+// @access  Private (requires active patientProfileId + multipart files)
+const analyzeDocumentRisk = async (req, res) => {
+  try {
+    const accountOwnerId = req.accountOwnerId || req.user?._id || req.user?.id;
+    const patientProfile = req.patientProfile;
+
+    if (!accountOwnerId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Not authorized'
+      });
+    }
+
+    if (!patientProfile?._id) {
+      return res.status(404).json({
+        success: false,
+        message: 'Patient profile not found'
+      });
+    }
+
+    const uploadedFiles = Array.isArray(req.files) ? req.files : [];
+    if (uploadedFiles.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please upload at least one diagnosis report or prescription file'
+      });
+    }
+
+    const resolvedAge = resolvePatientAge(patientProfile, null);
+    const resolvedGender = ['male', 'female', 'other'].includes(patientProfile.gender)
+      ? patientProfile.gender
+      : 'other';
+
+    const prediction = await mlServiceClient.predictRiskFromDocuments({
+      files: uploadedFiles,
+      patientContext: {
+        age: resolvedAge,
+        gender: resolvedGender,
+        allergies: Array.isArray(patientProfile.allergies) ? patientProfile.allergies : [],
+        chronicConditions: Array.isArray(patientProfile.chronicConditions)
+          ? patientProfile.chronicConditions
+          : []
+      }
+    });
+
+    const metrics = prediction.extractedMetrics || {};
+    const docMeta = prediction.documentMetadata || {};
+
+    const savedAssessment = await RiskAssessment.create({
+      accountOwnerId,
+      patientProfileId: patientProfile._id,
+      assessmentDate: new Date(),
+      assessmentSource: 'document_upload',
+      inputMetrics: {
+        age: metrics.age ?? resolvedAge ?? null,
+        gender: ['male', 'female', 'other'].includes(metrics.gender)
+          ? metrics.gender
+          : resolvedGender,
+        bmi: metrics.bmi ?? null,
+        systolicBp: metrics.systolicBp ?? null,
+        diastolicBp: metrics.diastolicBp ?? null,
+        fastingBloodSugar: metrics.fastingBloodSugar ?? null,
+        cholesterol: metrics.cholesterol ?? null,
+        smoking: typeof metrics.smoking === 'boolean' ? metrics.smoking : null,
+        familyHistory: typeof metrics.familyHistory === 'boolean' ? metrics.familyHistory : null
+      },
+      predictedDisease: prediction.disease,
+      riskScore: prediction.riskScore ?? null,
+      riskCategory: prediction.riskCategory,
+      predictionSource: prediction.predictionSource,
+      documentMetadata: {
+        files: Array.isArray(docMeta.files)
+          ? docMeta.files
+          : uploadedFiles.map((f) => ({
+              fileName: f.originalname,
+              mimeType: f.mimetype,
+              sizeBytes: f.size || f.buffer?.length || 0
+            })),
+        extractedMedications: Array.isArray(docMeta.extractedMedications)
+          ? docMeta.extractedMedications
+          : [],
+        detectedConditions: Array.isArray(docMeta.detectedConditions)
+          ? docMeta.detectedConditions
+          : [],
+        extractedFields: Array.isArray(docMeta.extractedFields)
+          ? docMeta.extractedFields
+          : [],
+        assumedBaselineFields: Array.isArray(docMeta.assumedBaselineFields)
+          ? docMeta.assumedBaselineFields
+          : [],
+        summary: typeof docMeta.summary === 'string' ? docMeta.summary : '',
+        extractionSource:
+          typeof docMeta.extractionSource === 'string' ? docMeta.extractionSource : 'document-parser'
+      },
+      suggestedLabTests: prediction.suggestedLabTests,
+      roadmap: prediction.roadmap
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Document analyzed and risk assessment saved successfully',
+      data: savedAssessment
+    });
+  } catch (error) {
+    if (error?.statusCode >= 400 && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message || 'Unable to extract clinical data from uploaded file(s)'
+      });
+    }
+    if (error?.statusCode === 503) {
+      return res.status(503).json({
+        success: false,
+        message: error.message
+      });
+    }
+    if (error?.name === 'ValidationError') {
+      return res.status(400).json({
+        success: false,
+        message: error.message || 'Invalid extracted clinical metrics'
+      });
+    }
+
+    logSafeRiskError('Analyze document risk failure', error);
+    return res.status(500).json({
+      success: false,
+      message: 'An error occurred while analyzing the uploaded clinical document(s)'
     });
   }
 };
@@ -261,6 +422,7 @@ const deleteRiskAssessment = async (req, res) => {
 
 module.exports = {
   createRiskAssessment,
+  analyzeDocumentRisk,
   getRiskAssessments,
   deleteRiskAssessment,
   resolvePatientAge

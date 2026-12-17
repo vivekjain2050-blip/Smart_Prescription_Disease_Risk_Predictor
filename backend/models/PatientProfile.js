@@ -136,6 +136,32 @@ const patientProfileSchema = new mongoose.Schema(
         message: `Chronic conditions must contain at most ${MAX_HEALTH_ARRAY_ITEMS} items, each under ${MAX_HEALTH_ITEM_LENGTH} characters`
       }
     },
+    heightCm: {
+      type: Number,
+      min: [50, 'Height must be at least 50 cm'],
+      max: [260, 'Height cannot exceed 260 cm'],
+      default: null
+    },
+    weightKg: {
+      type: Number,
+      min: [15, 'Weight must be at least 15 kg'],
+      max: [350, 'Weight cannot exceed 350 kg'],
+      default: null
+    },
+    smokingStatus: {
+      type: String,
+      enum: ['never', 'former', 'current', 'unknown'],
+      default: 'unknown',
+      lowercase: true,
+      trim: true
+    },
+    familyHistory: {
+      diabetes: { type: Boolean, default: null },
+      hypertension: { type: Boolean, default: null },
+      cardiovascular: { type: Boolean, default: null },
+      kidneyDisease: { type: Boolean, default: null },
+      notes: { type: String, trim: true, maxlength: 200, default: '' }
+    },
     isActive: {
       type: Boolean,
       default: true,

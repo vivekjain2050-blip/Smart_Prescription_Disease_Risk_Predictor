@@ -1,9 +1,12 @@
 const mongoose = require('mongoose');
 const RiskAssessment = require('../models/RiskAssessment');
+const MedicalDocument = require('../models/MedicalDocument');
+const MedicationRecord = require('../models/MedicationRecord');
+const HealthRoadmap = require('../models/HealthRoadmap');
+const Observation = require('../models/Observation');
 
-const shouldQueryRiskAssessments = () =>
-  mongoose.connection?.readyState === 1 ||
-  RiskAssessment.find !== mongoose.Model.find;
+const shouldQueryModel = (Model) =>
+  mongoose.connection?.readyState === 1 || Model.find !== mongoose.Model.find;
 
 const formatTrendLabel = (dateVal, index) => {
   const parsed = dateVal ? new Date(dateVal) : null;
@@ -66,21 +69,79 @@ const getDashboardSummary = async (req, res) => {
     }
 
     let assessments = [];
-    if (shouldQueryRiskAssessments()) {
+    if (shouldQueryModel(RiskAssessment)) {
       const queryResult = RiskAssessment.find({
         accountOwnerId: owner._id,
         patientProfileId: patientProfile._id
       });
-
       const fetched =
         typeof queryResult?.sort === 'function'
           ? await queryResult.sort({ assessmentDate: -1, createdAt: -1 }).limit(12)
           : await queryResult;
-
-      if (Array.isArray(fetched)) {
-        assessments = fetched;
-      }
+      if (Array.isArray(fetched)) assessments = fetched;
     }
+
+    let documents = [];
+    if (shouldQueryModel(MedicalDocument)) {
+      const docQuery = MedicalDocument.find({
+        accountOwnerId: owner._id,
+        patientProfileId: patientProfile._id
+      });
+      const fetchedDocs =
+        typeof docQuery?.sort === 'function'
+          ? await docQuery.sort({ documentDate: -1, uploadDate: -1 }).limit(20)
+          : await docQuery;
+      if (Array.isArray(fetchedDocs)) documents = fetchedDocs;
+    }
+
+    let medications = [];
+    if (shouldQueryModel(MedicationRecord)) {
+      const medQuery = MedicationRecord.find({
+        accountOwnerId: owner._id,
+        patientProfileId: patientProfile._id
+      });
+      const fetchedMeds = await medQuery;
+      if (Array.isArray(fetchedMeds)) medications = fetchedMeds;
+    }
+
+    let observations = [];
+    if (shouldQueryModel(Observation)) {
+      const obsQuery = Observation.find({
+        accountOwnerId: owner._id,
+        patientProfileId: patientProfile._id
+      });
+      const fetchedObs = await obsQuery;
+      if (Array.isArray(fetchedObs)) observations = fetchedObs;
+    }
+
+    let dynamicRoadmap = null;
+    if (
+      mongoose.connection?.readyState === 1 ||
+      HealthRoadmap.findOne !== mongoose.Model.findOne
+    ) {
+      dynamicRoadmap = await HealthRoadmap.findOne({
+        accountOwnerId: owner._id,
+        patientProfileId: patientProfile._id
+      });
+    }
+
+    const totalPrescriptions = documents.filter((d) => d.category === 'prescription').length;
+    const totalLabReports = documents.filter((d) => d.category !== 'prescription').length;
+    const activeMedicationsCount = medications.filter((m) => m.status === 'active').length;
+    const abnormalFindingsCount = observations.filter(
+      (o) =>
+        o.status === 'Above reference range' ||
+        o.status === 'Below reference range' ||
+        o.status === 'Critical result requiring urgent review'
+    ).length;
+
+    const recentRecords = documents.slice(0, 5).map((d) => ({
+      _id: d._id,
+      title: d.originalFileName,
+      recordType: d.category,
+      recordDate: d.documentDate || d.uploadDate,
+      hospitalOrLabName: d.hospitalOrLabName || ''
+    }));
 
     const latestDoc = assessments[0] || null;
     const latestAssessment = latestDoc
@@ -105,10 +166,17 @@ const getDashboardSummary = async (req, res) => {
         predictedDisease: item.predictedDisease
       }));
 
-    const healthRoadmapSummary = latestDoc ? buildRoadmapSummary(latestDoc.roadmap) : [];
+    let healthRoadmapSummary = [];
+    if (dynamicRoadmap && Array.isArray(dynamicRoadmap.tasks) && dynamicRoadmap.tasks.length > 0) {
+      healthRoadmapSummary = dynamicRoadmap.tasks.slice(0, 4).map((t) => ({
+        interval: t.monitoringInterval,
+        task: t.taskName,
+        status: t.completionStatus.replace(/_/g, ' ')
+      }));
+    } else if (latestDoc) {
+      healthRoadmapSummary = buildRoadmapSummary(latestDoc.roadmap);
+    }
 
-    // Account-owner details stay separate from the resolved PatientProfile clinical summary.
-    // Modules 2 & 3 return honest unavailable/empty values until integrated.
     const summaryData = {
       user: {
         id: owner._id,
@@ -129,10 +197,10 @@ const getDashboardSummary = async (req, res) => {
           : []
       },
       stats: {
-        totalPrescriptions: 0,
-        totalLabReports: 0,
-        activeMedicationsCount: 0,
-        drugInteractionsDetected: 0
+        totalPrescriptions,
+        totalLabReports,
+        activeMedicationsCount,
+        drugInteractionsDetected: abnormalFindingsCount
       },
       latestAssessment,
       assessmentStatus: latestAssessment
@@ -145,7 +213,7 @@ const getDashboardSummary = async (req, res) => {
             message: 'No disease risk assessment has been generated yet.'
           },
       riskTrend,
-      recentRecords: [],
+      recentRecords,
       healthRoadmapSummary,
       roadmapStatus:
         healthRoadmapSummary.length > 0

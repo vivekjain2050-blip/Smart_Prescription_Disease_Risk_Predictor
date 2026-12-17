@@ -6,6 +6,7 @@ import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
 import FamilyManagement from './pages/FamilyManagement';
 import Profile from './pages/Profile';
+import MedicalTimeline from './pages/MedicalTimeline';
 import RiskAssessment from './pages/RiskAssessment';
 import HealthRoadmap from './pages/HealthRoadmap';
 import Login from './pages/Login';
@@ -63,16 +64,9 @@ function App() {
               <Route path="family" element={<FamilyManagement />} />
               <Route path="profile" element={<Profile />} />
 
-            {/* Reserved Module Routes for teammates */}
             <Route
               path="timeline"
-              element={
-                <ModulePlaceholder
-                  title="Medical Timeline & Records"
-                  member="Member 2"
-                  description="Prescription and Lab Report upload with chronological visualization will be integrated here."
-                />
-              }
+              element={<MedicalTimeline />}
             />
             <Route
               path="interactions"

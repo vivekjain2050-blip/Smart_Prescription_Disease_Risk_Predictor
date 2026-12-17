@@ -45,6 +45,9 @@ ml-service/.venv/
 ml-service/models/*.joblib
 ml-service/models/*.pkl
 
+# Uploaded medical documents
+backend/uploads/
+
 # Editor directories and files
 .idea/
 .vscode/
